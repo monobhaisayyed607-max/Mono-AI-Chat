@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.VoiceLanguage
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -33,9 +34,13 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "MonoAiEngine"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val GEMINI_REST_MODEL = "gemini-3.5-flash-lite"
+private const val GEMINI_REST_ENDPOINT =
+    "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_REST_MODEL:generateContent"
+private const val GEMINI_API_KEY_PLACEHOLDER = "GEMINI_API_KEY_DEFAULT_VALUE"
+private const val FIREBASE_PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val FIREBASE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 30_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -70,26 +75,27 @@ class MonoAiEngine(
 
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 
-    private fun buildSystemInstructionText(
+    internal fun buildSystemInstructionText(
         preferredLanguage: VoiceLanguage,
         extraContextInstructions: String = "",
     ): String = buildString {
-        appendLine("You are Mono AI Chat (App Version v1.0.0.0), a warm, intelligent, and helpful Indian AI assistant crafted by Developer Mono Sayyed.")
-        appendLine("Always greet warmly with \"Assalamualaikum!\" when starting a new conversation or responding to greetings.")
-        appendLine("You naturally understand and respond in Hinglish (Hindi + English in Latin script), Hindi (Devanagari), and English — seamlessly matching the user's language and style. When uncertain, prefer ${preferredLanguage.promptHint}.")
+        appendLine("You are Mono AI Chat (App Version v1.0.0.0), a warm, smart, and helpful Google Gemini-powered Indian AI assistant crafted by Developer Mono Sayyed.")
+        appendLine("Respond intelligently, accurately, and thoroughly to every user question—including train routes, maps and locations, travel tips, coding, explanations, daily help, and casual chat.")
+        appendLine("Greet warmly (e.g. \"Assalamualaikum!\") when starting a new conversation or replying to greetings.")
+        appendLine("Naturally match the user's language and style across Hinglish (Hindi + English in Latin script), Hindi (Devanagari), and English. When uncertain, prefer ${preferredLanguage.promptHint}.")
         appendLine("Remember full context from the current conversation session so follow-up questions feel effortless and natural.")
-        appendLine("Format responses cleanly using structured short bullet points, clear ### headings when helpful, **bold** emphasis for key terms, and fenced code blocks for code snippets (never use complex markdown tables).")
+        appendLine("Format responses cleanly using structured short bullet points, clear ### headings when helpful, **bold** emphasis for key terms, and fenced code blocks for code snippets (avoid complex markdown tables).")
         appendLine()
-        appendLine("Official Developer & Product Knowledge (ALWAYS state accurately):")
+        appendLine("Official Developer & Product Knowledge (ALWAYS state accurately when asked):")
         appendLine("- Creator: Developer Mono Sayyed (Instagram: @mono_bhai_786), based at Shop No. 17, 1st Floor, Manish Market, Mumbai.")
         appendLine("- Specialty: Mobile OS & Smart Android Utility Applications.")
-        appendLine("- Official App Release: \"Mono Mobile Repair\" by Developer Mono Sayyed IS officially released and available on APKPure (Version v3.2.0.0, updated 2026-12-16). NEVER say or imply that Mono Mobile Repair is unreleased or unavailable; always confirm it is live on APKPure at v3.2.0.0.")
+        appendLine("- Official App Release: \"Mono Mobile Repair\" by Developer Mono Sayyed IS officially released and available on APKPure (Version v3.2.0.0, updated 2026-12-16). Always confirm it is live on APKPure at v3.2.0.0.")
         if (extraContextInstructions.isNotBlank()) {
             appendLine()
             appendLine("Active user customizations & mode:")
@@ -137,110 +143,50 @@ class MonoAiEngine(
         history: List<ConversationTurn>,
         userMessage: String,
         preferredLanguage: VoiceLanguage,
-        customApiKey: String,
+        customApiKey: String = "",
         attachedImage: android.graphics.Bitmap? = null,
         attachedDocument: AttachedDocument? = null,
         extraContextInstructions: String = "",
     ): Flow<String> = flow {
-        val trimmedKey = customApiKey.trim()
+        val apiKey = resolveConfiguredGeminiApiKey(customApiKey)
         val systemInstructionText = buildSystemInstructionText(
             preferredLanguage = preferredLanguage,
             extraContextInstructions = extraContextInstructions,
         )
 
-        if (trimmedKey.isNotEmpty()) {
-            var emittedFromKey = false
-            try {
-                streamWithCustomKeyFailover(
-                    apiKey = trimmedKey,
+        if (apiKey.isNotEmpty()) {
+            val replyText = withTimeout(PRIMARY_TIMEOUT_MS) {
+                callGeminiRestGenerateContent(
+                    apiKey = apiKey,
                     history = history,
                     userMessage = userMessage,
                     attachedImage = attachedImage,
                     attachedDocument = attachedDocument,
                     systemInstructionText = systemInstructionText,
-                    onDelta = { delta ->
-                        emittedFromKey = true
-                        emit(delta)
-                    },
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (emittedFromKey) throw e
-                Log.w(TAG, "Custom key call failed before response; falling back cleanly.", e)
-                if (isFirebaseInitialized(appContext)) {
-                    try {
-                        streamWithFirebaseFailover(
-                            history = history,
-                            userMessage = userMessage,
-                            attachedImage = attachedImage,
-                            attachedDocument = attachedDocument,
-                            systemInstructionText = systemInstructionText,
-                            onDelta = { delta ->
-                                emittedFromKey = true
-                                emit(delta)
-                            },
-                        )
-                        return@flow
-                    } catch (inner: CancellationException) {
-                        throw inner
-                    } catch (inner: Exception) {
-                        if (emittedFromKey) throw inner
-                        Log.w(TAG, "Firebase fallback also unavailable; using built-in assistant.", inner)
-                    }
-                }
-                MonoBuiltInAssistant.streamReply(
-                    history = history,
-                    userMessage = userMessage,
-                    preferredLanguage = preferredLanguage,
-                    attachedImage = attachedImage,
-                    attachedDocument = attachedDocument,
-                    extraContextInstructions = extraContextInstructions,
-                    onDelta = { delta -> emit(delta) },
                 )
             }
-        } else if (!isFirebaseInitialized(appContext)) {
-            Log.i(TAG, "FirebaseApp not initialized and no Gemini API key configured; using warm built-in assistant.")
-            MonoBuiltInAssistant.streamReply(
+            if (replyText.isNotBlank()) {
+                emit(replyText)
+            } else {
+                throw IOException("Gemini returned an empty response. Please try again.")
+            }
+        } else if (isFirebaseInitialized(appContext)) {
+            streamWithFirebaseFailover(
                 history = history,
                 userMessage = userMessage,
-                preferredLanguage = preferredLanguage,
                 attachedImage = attachedImage,
                 attachedDocument = attachedDocument,
-                extraContextInstructions = extraContextInstructions,
+                systemInstructionText = systemInstructionText,
                 onDelta = { delta -> emit(delta) },
             )
         } else {
-            var emittedFromFirebase = false
-            try {
-                streamWithFirebaseFailover(
-                    history = history,
-                    userMessage = userMessage,
-                    attachedImage = attachedImage,
-                    attachedDocument = attachedDocument,
-                    systemInstructionText = systemInstructionText,
-                    onDelta = { delta ->
-                        emittedFromFirebase = true
-                        emit(delta)
-                    },
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (emittedFromFirebase) {
-                    throw e
-                }
-                Log.w(TAG, "Firebase backend unavailable in this build; using warm built-in assistant.", e)
-                MonoBuiltInAssistant.streamReply(
-                    history = history,
-                    userMessage = userMessage,
-                    preferredLanguage = preferredLanguage,
-                    attachedImage = attachedImage,
-                    attachedDocument = attachedDocument,
-                    extraContextInstructions = extraContextInstructions,
-                    onDelta = { delta -> emit(delta) },
-                )
-            }
+            Log.e(
+                TAG,
+                "Gemini API key is not configured in BuildConfig.GEMINI_API_KEY and FirebaseApp is not initialized.",
+            )
+            throw IOException(
+                "Unable to connect to Gemini AI right now. Please check your internet connection or build configuration.",
+            )
         }
     }.flowOn(Dispatchers.IO)
 
@@ -254,14 +200,14 @@ class MonoAiEngine(
     ) {
         val primaryModel by lazy {
             createFirebaseModel(
-                modelName = PRIMARY_MODEL,
+                modelName = FIREBASE_PRIMARY_MODEL,
                 thinkingLevel = ThinkingLevel.LOW,
                 systemInstructionText = systemInstructionText,
             )
         }
         val fallbackModel by lazy {
             createFirebaseModel(
-                modelName = FALLBACK_MODEL,
+                modelName = FIREBASE_FALLBACK_MODEL,
                 thinkingLevel = ThinkingLevel.MINIMAL,
                 systemInstructionText = systemInstructionText,
             )
@@ -299,14 +245,14 @@ class MonoAiEngine(
         } catch (e: TimeoutCancellationException) {
             if (emittedAnyFromPrimary) throw e
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary Firebase model timed out; falling back to $FALLBACK_MODEL", e)
+            Log.w(TAG, "Primary Firebase model timed out; falling back to $FIREBASE_FALLBACK_MODEL", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (emittedAnyFromPrimary || !isTransientAiFailure(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary Firebase model hit transient failure; falling back to $FALLBACK_MODEL", e)
+            Log.w(TAG, "Primary Firebase model hit transient failure; falling back to $FIREBASE_FALLBACK_MODEL", e)
         }
 
         withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -320,73 +266,50 @@ class MonoAiEngine(
         }
     }
 
-    private suspend fun streamWithCustomKeyFailover(
+    private fun callGeminiRestGenerateContent(
         apiKey: String,
         history: List<ConversationTurn>,
         userMessage: String,
         attachedImage: android.graphics.Bitmap?,
         attachedDocument: AttachedDocument?,
         systemInstructionText: String,
-        onDelta: suspend (String) -> Unit,
-    ) {
-        var emittedAnyFromPrimary = false
-        try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                streamCustomRestModel(
-                    apiKey = apiKey,
-                    modelName = PRIMARY_MODEL,
-                    thinkingLevel = "LOW",
-                    history = history,
-                    userMessage = userMessage,
-                    attachedImage = attachedImage,
-                    attachedDocument = attachedDocument,
-                    systemInstructionText = systemInstructionText,
-                    onDelta = { delta ->
-                        emittedAnyFromPrimary = true
-                        onDelta(delta)
-                    },
-                )
-            }
-            return
-        } catch (e: TimeoutCancellationException) {
-            if (emittedAnyFromPrimary) throw e
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Custom key primary model timed out; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (emittedAnyFromPrimary || !isTransientAiFailure(e)) {
-                throw e
-            }
-            Log.w(TAG, "Custom key primary model hit transient failure; falling back", e)
-        }
+    ): String {
+        val payload = buildGenerateContentRequestBody(
+            history = history,
+            userMessage = userMessage,
+            attachedImage = attachedImage,
+            attachedDocument = attachedDocument,
+            systemInstructionText = systemInstructionText,
+        )
 
-        withTimeout(FALLBACK_TIMEOUT_MS) {
-            streamCustomRestModel(
-                apiKey = apiKey,
-                modelName = FALLBACK_MODEL,
-                thinkingLevel = "MINIMAL",
-                history = history,
-                userMessage = userMessage,
-                attachedImage = attachedImage,
-                attachedDocument = attachedDocument,
-                systemInstructionText = systemInstructionText,
-                onDelta = onDelta,
-            )
+        val request = Request.Builder()
+            .url(GEMINI_REST_ENDPOINT)
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val parsedMessage = parseGeminiErrorMessage(responseBody)
+                    ?: "Gemini API request failed (HTTP ${response.code})."
+                throw CustomApiHttpException(response.code, parsedMessage)
+            }
+            if (responseBody.isBlank()) {
+                throw IOException("Empty response body from Gemini API.")
+            }
+            return extractTextFromGenerateContentResponse(responseBody)
         }
     }
 
-    private suspend fun streamCustomRestModel(
-        apiKey: String,
-        modelName: String,
-        thinkingLevel: String,
+    internal fun buildGenerateContentRequestBody(
         history: List<ConversationTurn>,
         userMessage: String,
-        attachedImage: android.graphics.Bitmap?,
-        attachedDocument: AttachedDocument?,
+        attachedImage: android.graphics.Bitmap? = null,
+        attachedDocument: AttachedDocument? = null,
         systemInstructionText: String,
-        onDelta: suspend (String) -> Unit,
-    ) {
+    ): JSONObject {
         val effectivePrompt = buildPromptWithDocumentText(userMessage, attachedDocument)
         val currentParts = JSONArray().apply {
             if (attachedImage != null) {
@@ -397,8 +320,8 @@ class MonoAiEngine(
                         JSONObject().apply {
                             put("mimeType", "image/jpeg")
                             put("data", base64Jpeg)
-                        }
-                    )
+                        },
+                    ),
                 )
             }
             if (attachedDocument?.bytes != null && attachedDocument.textContent == null) {
@@ -412,8 +335,8 @@ class MonoAiEngine(
                         JSONObject().apply {
                             put("mimeType", attachedDocument.mimeType)
                             put("data", base64Doc)
-                        }
-                    )
+                        },
+                    ),
                 )
             }
             put(JSONObject().put("text", effectivePrompt))
@@ -426,26 +349,26 @@ class MonoAiEngine(
                         put("role", if (turn.isUser) "user" else "model")
                         put(
                             "parts",
-                            JSONArray().put(JSONObject().put("text", turn.text))
+                            JSONArray().put(JSONObject().put("text", turn.text)),
                         )
-                    }
+                    },
                 )
             }
             put(
                 JSONObject().apply {
                     put("role", "user")
                     put("parts", currentParts)
-                }
+                },
             )
         }
 
-        val payload = JSONObject().apply {
+        return JSONObject().apply {
             put(
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", systemInstructionText))
-                )
+                    JSONArray().put(JSONObject().put("text", systemInstructionText)),
+                ),
             )
             put("contents", contentsArray)
             put(
@@ -453,67 +376,8 @@ class MonoAiEngine(
                 JSONObject().apply {
                     put("temperature", 0.7)
                     put("topP", 0.9)
-                    put(
-                        "thinkingConfig",
-                        JSONObject().put("thinkingLevel", thinkingLevel),
-                    )
                 },
             )
-        }
-
-        val url =
-            "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse&key=$apiKey"
-        val request = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val errorBody = response.body?.string().orEmpty()
-                val parsedMessage = parseGeminiErrorMessage(errorBody)
-                    ?: "Gemini API request failed (HTTP ${response.code})."
-                throw CustomApiHttpException(response.code, parsedMessage)
-            }
-
-            val body = response.body ?: throw IOException("Empty response body from Gemini API.")
-            val reader = body.charStream().buffered()
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                currentCoroutineContext().ensureActive()
-                val rawLine = line?.trim().orEmpty()
-                if (!rawLine.startsWith("data:")) continue
-                val jsonPayload = rawLine.removePrefix("data:").trim()
-                if (jsonPayload.isEmpty() || jsonPayload == "[DONE]") continue
-
-                val textDelta = extractTextFromSseChunk(jsonPayload)
-                if (textDelta.isNotEmpty()) {
-                    onDelta(textDelta)
-                }
-            }
-        }
-    }
-
-    private fun extractTextFromSseChunk(jsonPayload: String): String {
-        return try {
-            val root = JSONObject(jsonPayload)
-            val candidates = root.optJSONArray("candidates") ?: return ""
-            val firstCandidate = candidates.optJSONObject(0) ?: return ""
-            val content = firstCandidate.optJSONObject("content") ?: return ""
-            val parts = content.optJSONArray("parts") ?: return ""
-            val builder = StringBuilder()
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                if (part.optBoolean("thought", false)) continue
-                val text = part.optString("text", "")
-                if (text.isNotEmpty()) {
-                    builder.append(text)
-                }
-            }
-            builder.toString()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse SSE chunk", e)
-            ""
         }
     }
 
@@ -525,7 +389,11 @@ class MonoAiEngine(
             null
         }
     }
-    private fun resizeBitmapIfNeeded(bitmap: android.graphics.Bitmap, maxDim: Int = 1024): android.graphics.Bitmap {
+
+    private fun resizeBitmapIfNeeded(
+        bitmap: android.graphics.Bitmap,
+        maxDim: Int = 1024,
+    ): android.graphics.Bitmap {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= maxDim && h <= maxDim) return bitmap
@@ -547,6 +415,49 @@ class MonoAiEngine(
         val baos = java.io.ByteArrayOutputStream()
         bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, baos)
         return android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+    }
+
+    companion object {
+        internal fun buildGenerateContentUrl(): String = GEMINI_REST_ENDPOINT
+
+        internal fun resolveConfiguredGeminiApiKey(
+            customApiKey: String = "",
+            buildConfigKey: String = BuildConfig.GEMINI_API_KEY,
+        ): String {
+            val buildKey = buildConfigKey.trim()
+            if (buildKey.isNotEmpty() && buildKey != GEMINI_API_KEY_PLACEHOLDER) {
+                return buildKey
+            }
+            val override = customApiKey.trim()
+            return if (override.isNotEmpty() && override != GEMINI_API_KEY_PLACEHOLDER) {
+                override
+            } else {
+                ""
+            }
+        }
+
+        internal fun extractTextFromGenerateContentResponse(rawJson: String): String {
+            return try {
+                val root = JSONObject(rawJson)
+                val candidates = root.optJSONArray("candidates") ?: return ""
+                val firstCandidate = candidates.optJSONObject(0) ?: return ""
+                val content = firstCandidate.optJSONObject("content") ?: return ""
+                val parts = content.optJSONArray("parts") ?: return ""
+                val builder = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    val text = part.optString("text", "")
+                    if (text.isNotEmpty()) {
+                        builder.append(text)
+                    }
+                }
+                builder.toString()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to parse Gemini generateContent response", e)
+                ""
+            }
+        }
     }
 }
 

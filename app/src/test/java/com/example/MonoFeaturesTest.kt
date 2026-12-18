@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.speech.RecognizerIntent
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.ConversationTurn
 import com.example.ai.MonoAiEngine
 import com.example.ai.configureAppCheck
 import com.example.ai.isFirebaseInitialized
@@ -14,7 +15,6 @@ import com.example.ui.components.shouldShowMonoMobileRepairCard
 import com.example.ui.screens.formatStorageSize
 import com.example.voice.VoiceController
 import com.google.firebase.FirebaseApp
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,65 +29,59 @@ import org.robolectric.annotation.Config
 class MonoFeaturesTest {
 
     @Test
-    fun `uninitialized firebase uses warm built-in assistant without asking for api key`() = runBlocking {
+    fun `gemini rest endpoint uses 3_5 flash lite and ignores placeholder key`() = runBlocking {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            MonoAiEngine.buildGenerateContentUrl(),
+        )
+        assertEquals(
+            "",
+            MonoAiEngine.resolveConfiguredGeminiApiKey(
+                customApiKey = "",
+                buildConfigKey = "GEMINI_API_KEY_DEFAULT_VALUE",
+            ),
+        )
+        assertEquals(
+            "test-real-key-123",
+            MonoAiEngine.resolveConfiguredGeminiApiKey(
+                customApiKey = "",
+                buildConfigKey = "test-real-key-123",
+            ),
+        )
+
         val context = ApplicationProvider.getApplicationContext<Context>()
-        FirebaseApp.clearInstancesForTest()
-
-        assertFalse(isFirebaseInitialized(context))
-
         val engine = MonoAiEngine(context)
-        val greetingBuffer = StringBuilder()
-        engine.streamReply(
-            history = emptyList(),
-            userMessage = "hii",
-            preferredLanguage = VoiceLanguage.HINGLISH,
-            customApiKey = "",
-        ).collect { delta ->
-            greetingBuffer.append(delta)
-        }
-        val greetingReply = greetingBuffer.toString()
-        assertTrue("Expected warm Salam greeting for hii, got: $greetingReply", greetingReply.contains("Assalam", ignoreCase = true))
-        assertTrue("Expected Kaise ho in greeting, got: $greetingReply", greetingReply.contains("Kaise ho", ignoreCase = true))
-        assertFalse("Must never ask for API key: $greetingReply", greetingReply.contains("API key", ignoreCase = true))
+        val systemText = engine.buildSystemInstructionText(VoiceLanguage.HINGLISH)
+        assertTrue(systemText.contains("Hinglish"))
+        assertTrue(systemText.contains("Hindi"))
+        assertTrue(systemText.contains("English"))
 
-        val monoBhaiBuffer = StringBuilder()
-        engine.streamReply(
-            history = emptyList(),
-            userMessage = "mono Bhai",
-            preferredLanguage = VoiceLanguage.HINGLISH,
-            customApiKey = "",
-        ).collect { delta ->
-            monoBhaiBuffer.append(delta)
-        }
-        val monoBhaiReply = monoBhaiBuffer.toString()
-        assertTrue("Expected warm reply for mono Bhai, got: $monoBhaiReply", monoBhaiReply.contains("Assalam", ignoreCase = true) && monoBhaiReply.contains("bhai", ignoreCase = true))
-        assertFalse("Must never ask for API key: $monoBhaiReply", monoBhaiReply.contains("API key", ignoreCase = true))
+        val payload = engine.buildGenerateContentRequestBody(
+            history = listOf(ConversationTurn(isUser = true, text = "hii")),
+            userMessage = "Mumbai to Pune train routes?",
+            systemInstructionText = systemText,
+        )
+        assertEquals(2, payload.getJSONArray("contents").length())
+        assertTrue(payload.has("systemInstruction"))
 
-        val hindiBuffer = StringBuilder()
-        engine.streamReply(
-            history = emptyList(),
-            userMessage = "नमस्ते, आप कौन हैं?",
-            preferredLanguage = VoiceLanguage.HINDI,
-            customApiKey = "",
-        ).collect { delta ->
-            hindiBuffer.append(delta)
-        }
-        val hindiReply = hindiBuffer.toString()
-        assertTrue("Expected Mono Sayyed / Mono AI identity in Hindi: $hindiReply", hindiReply.contains("Mono", ignoreCase = true))
+        val sampleResponse = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "text": "Assalamualaikum! Mumbai se Pune ke liye Deccan Queen aur Shatabdi Express best options hain." }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = MonoAiEngine.extractTextFromGenerateContentResponse(sampleResponse)
+        assertTrue(parsed.contains("Deccan Queen"))
 
-        val repairBuffer = StringBuilder()
-        engine.streamReply(
-            history = emptyList(),
-            userMessage = "Tell me about Mono Mobile Repair app",
-            preferredLanguage = VoiceLanguage.ENGLISH,
-            customApiKey = "",
-        ).collect { delta ->
-            repairBuffer.append(delta)
-        }
-        val repairReply = repairBuffer.toString()
-        assertTrue(repairReply.contains("v3.2.0.0") && repairReply.contains("APKPure"))
-
-        // Calling configureAppCheck must never throw regardless of google-services.json presence
+        FirebaseApp.clearInstancesForTest()
+        assertFalse(isFirebaseInitialized(context))
         configureAppCheck(context, null)
     }
 
