@@ -318,7 +318,6 @@ fun MonoAiApp(
                         settings = uiState.settings,
                         onBack = { navController.popBackStack() },
                         onToggleDarkTheme = monoViewModel::updateDarkTheme,
-                        onSaveApiKey = monoViewModel::updateCustomApiKey,
                         onSelectLanguage = monoViewModel::updateVoiceLanguage,
                         onToggleAutoSpeak = monoViewModel::updateAutoSpeak,
                         onToggleMute = monoViewModel::toggleMute,

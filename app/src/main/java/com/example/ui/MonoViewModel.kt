@@ -10,6 +10,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AttachedDocument
 import com.example.ai.ConversationTurn
+import com.example.ai.MISSING_API_KEY_MESSAGE
+import com.example.ai.MissingApiKeyException
 import com.example.ai.MonoAiEngine
 import com.example.data.BrandStyle
 import com.example.data.ChatHistoryRepository
@@ -61,6 +63,7 @@ data class ChatMessage(
     val attachedDocumentName: String? = null,
     val isStreaming: Boolean = false,
     val isError: Boolean = false,
+    val requiresApiKeySetup: Boolean = false,
     val timestampMillis: Long = System.currentTimeMillis(),
 )
 
@@ -100,7 +103,7 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepository = SettingsRepository(application)
     private val chatHistoryRepository = ChatHistoryRepository(application)
-    private val aiEngine = MonoAiEngine()
+    private val aiEngine = MonoAiEngine(application)
     private val voiceController = VoiceController(application)
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -233,7 +236,7 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
         recordAttachedAssetsInLibrary(attachedImage, attachedDocument)
 
         val historySnapshot = _messages.value
-            .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+            .filter { !it.isError && !it.requiresApiKeySetup && !it.isStreaming && it.text.isNotBlank() }
             .map { ConversationTurn(isUser = it.isUser, text = it.text) }
 
         val userMessage = ChatMessage(
@@ -333,16 +336,33 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
                     assistantMsgId,
                     "Response timed out. Please check your connection and try again.",
                 )
+            } catch (e: MissingApiKeyException) {
+                _isThinking.value = false
+                Log.i(TAG, "Prompting user to configure Gemini API key in Settings")
+                markMessageAsError(
+                    messageId = assistantMsgId,
+                    errorText = e.message ?: MISSING_API_KEY_MESSAGE,
+                    requiresApiKeySetup = true,
+                )
             } catch (e: CancellationException) {
                 _isThinking.value = false
                 throw e
             } catch (e: Exception) {
                 _isThinking.value = false
                 Log.e(TAG, "Gemini generation failed", e)
-                markMessageAsError(
-                    assistantMsgId,
-                    e.localizedMessage ?: "Something went wrong while reaching Gemini AI.",
-                )
+                val rawMessage = e.localizedMessage.orEmpty()
+                if (rawMessage.contains("FirebaseApp is not initialized", ignoreCase = true)) {
+                    markMessageAsError(
+                        messageId = assistantMsgId,
+                        errorText = MISSING_API_KEY_MESSAGE,
+                        requiresApiKeySetup = true,
+                    )
+                } else {
+                    markMessageAsError(
+                        assistantMsgId,
+                        rawMessage.ifBlank { "Something went wrong while reaching Gemini AI." },
+                    )
+                }
             }
         }
     }
@@ -625,7 +645,11 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
         _workspace.update { it.copy(selectedVideoTemplate = template) }
     }
 
-    private fun markMessageAsError(messageId: String, errorText: String) {
+    private fun markMessageAsError(
+        messageId: String,
+        errorText: String,
+        requiresApiKeySetup: Boolean = false,
+    ) {
         _messages.update { list ->
             list.map { msg ->
                 if (msg.id == messageId) {
@@ -634,7 +658,12 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         errorText
                     }
-                    msg.copy(text = combined, isStreaming = false, isError = true)
+                    msg.copy(
+                        text = combined,
+                        isStreaming = false,
+                        isError = !requiresApiKeySetup,
+                        requiresApiKeySetup = requiresApiKeySetup,
+                    )
                 } else {
                     msg
                 }

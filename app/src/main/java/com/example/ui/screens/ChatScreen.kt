@@ -79,6 +79,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MailOutline
@@ -642,6 +643,7 @@ fun ChatScreen(
                                     message = message,
                                     onSpeak = { onSpeakMessage(message.text) },
                                     onSaveToLibrary = { onSaveReplyToLibrary(message.text) },
+                                    onOpenSettings = onOpenSettings,
                                     modifier = Modifier
                                         .animateItem(
                                             fadeInSpec = tween(220),
@@ -836,6 +838,7 @@ private fun ChatBubbleItem(
     message: ChatMessage,
     onSpeak: () -> Unit,
     onSaveToLibrary: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -933,104 +936,167 @@ private fun ChatBubbleItem(
                 }
             }
         } else {
-            val customFill = if (message.isError) {
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
-                    ),
-                )
-            } else {
-                null
-            }
-            val customBorder = if (message.isError) {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-            } else {
-                glass.specularHighlight
-            }
+                    val customFill = when {
+                        message.isError -> Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+                            ),
+                        )
+                        message.requiresApiKeySetup -> Brush.verticalGradient(
+                            colors = listOf(
+                                glass.orbPrimary.copy(alpha = if (glass.isDark) 0.24f else 0.14f),
+                                glass.orbSecondary.copy(alpha = if (glass.isDark) 0.16f else 0.08f),
+                            ),
+                        )
+                        else -> null
+                    }
+                    val customBorder = when {
+                        message.isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                        message.requiresApiKeySetup -> glass.orbSecondary.copy(alpha = 0.72f)
+                        else -> glass.specularHighlight
+                    }
 
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp),
-                elevation = 12.dp,
-                customFillBrush = customFill,
-                customBorderColor = customBorder,
-                customShadowColor = if (message.isError) MaterialTheme.colorScheme.error else glass.orbSecondary,
-                modifier = Modifier.widthIn(max = 340.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(start = 16.dp, end = 10.dp, top = 13.dp, bottom = 6.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .background(
-                                    brush = Brush.linearGradient(
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp),
+                        elevation = 12.dp,
+                        isHighlighted = message.requiresApiKeySetup,
+                        customFillBrush = customFill,
+                        customBorderColor = customBorder,
+                        customShadowColor = when {
+                            message.isError -> MaterialTheme.colorScheme.error
+                            message.requiresApiKeySetup -> glass.orbPrimary
+                            else -> glass.orbSecondary
+                        },
+                        modifier = Modifier.widthIn(max = 340.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = if (message.requiresApiKeySetup) 12.dp else 6.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .background(
+                                            brush = Brush.linearGradient(
+                                                colors = if (message.requiresApiKeySetup) {
+                                                    listOf(glass.orbPrimary, glass.orbSecondary)
+                                                } else {
+                                                    listOf(glass.orbPrimary, glass.orbSecondary, glass.orbCoral)
+                                                },
+                                            ),
+                                            shape = CircleShape,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (message.requiresApiKeySetup) {
+                                            Icons.Filled.Key
+                                        } else {
+                                            Icons.Filled.AutoAwesome
+                                        },
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(7.dp))
+                                Text(
+                                    text = if (message.requiresApiKeySetup) {
+                                        stringResource(R.string.api_key_setup_title)
+                                    } else {
+                                        stringResource(R.string.app_name)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = if (message.isError) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(7.dp))
+
+                            val textColor = if (message.isError) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+
+                            if (message.text.isBlank() && message.isStreaming) {
+                                Text(
+                                    text = "Thinking…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = textColor,
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                            } else {
+                                LiquidGlassMarkdownText(
+                                    markdown = message.text,
+                                    baseTextColor = textColor,
+                                    isStreaming = message.isStreaming,
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                            }
+
+                            if (message.requiresApiKeySetup) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                LiquidGlassPressableSurface(
+                                    onClick = onOpenSettings,
+                                    shape = RoundedCornerShape(22.dp),
+                                    elevation = 8.dp,
+                                    customFillBrush = Brush.linearGradient(
                                         colors = listOf(
-                                            glass.orbPrimary,
-                                            glass.orbSecondary,
-                                            glass.orbCoral,
+                                            glass.capsuleLensStart,
+                                            glass.capsuleLensMid,
+                                            glass.capsuleLensEnd,
                                         ),
                                     ),
-                                    shape = CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = if (message.isError) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                        )
-                    }
+                                    customBorderColor = glass.capsuleLensRim,
+                                    customShadowColor = glass.orbPrimary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_settings_from_chat_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Key,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.api_key_setup_cta),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = Color.White,
+                                        )
+                                    }
+                                }
+                            }
 
-                    Spacer(modifier = Modifier.height(7.dp))
+                            if (!message.isStreaming && !message.isError && !message.requiresApiKeySetup && shouldShowMonoMobileRepairCard(message.text)) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                MonoMobileRepairGlassCard(
+                                    compact = true,
+                                    testTagPrefix = "chat_repair_card_${message.id}",
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                            }
 
-                    val textColor = if (message.isError) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-
-                    if (message.text.isBlank() && message.isStreaming) {
-                        Text(
-                            text = "Thinking…",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = textColor,
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
-                    } else {
-                        LiquidGlassMarkdownText(
-                            markdown = message.text,
-                            baseTextColor = textColor,
-                            isStreaming = message.isStreaming,
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
-                    }
-
-                    if (!message.isStreaming && !message.isError && shouldShowMonoMobileRepairCard(message.text)) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        MonoMobileRepairGlassCard(
-                            compact = true,
-                            testTagPrefix = "chat_repair_card_${message.id}",
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
-                    }
-
-                    if (!message.isStreaming && message.text.isNotBlank() && !message.isError) {
+                            if (!message.isStreaming && message.text.isNotBlank() && !message.isError && !message.requiresApiKeySetup) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,

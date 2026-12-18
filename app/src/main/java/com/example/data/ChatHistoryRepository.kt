@@ -98,6 +98,9 @@ class ChatHistoryRepository(context: Context) {
                                         put("attachedDocumentName", msg.attachedDocumentName)
                                     }
                                     put("isError", msg.isError)
+                                    if (msg.requiresApiKeySetup) {
+                                        put("requiresApiKeySetup", true)
+                                    }
                                     put("timestampMillis", msg.timestampMillis)
                                 },
                             )
@@ -138,6 +141,7 @@ class ChatHistoryRepository(context: Context) {
                                     attachedDocumentName = docName,
                                     isStreaming = false,
                                     isError = mObj.optBoolean("isError", false),
+                                    requiresApiKeySetup = mObj.optBoolean("requiresApiKeySetup", false),
                                     timestampMillis = mObj.optLong("timestampMillis", System.currentTimeMillis()),
                                 ),
                             )

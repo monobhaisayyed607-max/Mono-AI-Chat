@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -33,7 +35,15 @@ class VoiceController(context: Context) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var isTtsInitialized = false
+    private var isTtsInitializing = false
     private var activeUtterances = 0
+    private val pendingSpeechQueue = ArrayDeque<PendingUtterance>()
+
+    private data class PendingUtterance(
+        val text: String,
+        val preferredLanguage: VoiceLanguage,
+        val flushExisting: Boolean,
+    )
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -100,71 +110,128 @@ class VoiceController(context: Context) {
     }
 
     private fun initTextToSpeech() {
+        if (isTtsInitialized || isTtsInitializing) return
+        isTtsInitializing = true
         tts = TextToSpeech(appContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                isTtsInitialized = true
-                tts?.setSpeechRate(1.02f)
-                tts?.setPitch(1.0f)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        mainHandler.post {
-                            activeUtterances++
-                            _isSpeaking.value = true
-                            lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
-                            _speechEnergy.value = 0.72f
-                            startSpeechDecayLoop()
-                        }
-                    }
-
-                    override fun onRangeStart(
-                        utteranceId: String?,
-                        start: Int,
-                        end: Int,
-                        frame: Int,
-                    ) {
-                        mainHandler.post {
-                            if (_isSpeaking.value) {
+            mainHandler.post {
+                isTtsInitializing = false
+                if (status == TextToSpeech.SUCCESS) {
+                    val engine = tts ?: return@post
+                    isTtsInitialized = true
+                    engine.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    engine.setSpeechRate(1.02f)
+                    engine.setPitch(1.0f)
+                    applyTtsLocale("", VoiceLanguage.HINGLISH)
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            mainHandler.post {
+                                activeUtterances++
+                                _isSpeaking.value = true
                                 lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
-                                val spanBoost = ((end - start).coerceIn(1, 10) / 10f) * 0.28f
-                                _speechEnergy.value = (0.72f + spanBoost).coerceIn(0.4f, 1f)
+                                _speechEnergy.value = 0.72f
+                                startSpeechDecayLoop()
                             }
                         }
-                    }
 
-                    override fun onDone(utteranceId: String?) {
-                        mainHandler.post {
-                            activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
-                            if (activeUtterances == 0) {
-                                _isSpeaking.value = false
-                                stopSpeechDecayLoop()
+                        override fun onRangeStart(
+                            utteranceId: String?,
+                            start: Int,
+                            end: Int,
+                            frame: Int,
+                        ) {
+                            mainHandler.post {
+                                if (_isSpeaking.value) {
+                                    lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
+                                    val spanBoost = ((end - start).coerceIn(1, 10) / 10f) * 0.28f
+                                    _speechEnergy.value = (0.72f + spanBoost).coerceIn(0.4f, 1f)
+                                }
                             }
                         }
-                    }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        mainHandler.post {
-                            activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
-                            if (activeUtterances == 0) {
-                                _isSpeaking.value = false
-                                stopSpeechDecayLoop()
+                        override fun onDone(utteranceId: String?) {
+                            mainHandler.post {
+                                activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
+                                if (activeUtterances == 0) {
+                                    _isSpeaking.value = false
+                                    stopSpeechDecayLoop()
+                                }
                             }
                         }
-                    }
 
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        mainHandler.post {
-                            activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
-                            if (activeUtterances == 0) {
-                                _isSpeaking.value = false
-                                stopSpeechDecayLoop()
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            mainHandler.post {
+                                activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
+                                if (activeUtterances == 0) {
+                                    _isSpeaking.value = false
+                                    stopSpeechDecayLoop()
+                                }
                             }
                         }
-                    }
-                })
-                Log.d(TAG, "TextToSpeech initialized successfully.")
-            } else {
-                Log.e(TAG, "TextToSpeech initialization failed with status=$status")
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            Log.e(TAG, "TextToSpeech utterance error=$errorCode id=$utteranceId")
+                            mainHandler.post {
+                                activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
+                                if (activeUtterances == 0) {
+                                    _isSpeaking.value = false
+                                    stopSpeechDecayLoop()
+                                }
+                            }
+                        }
+                    })
+                    Log.d(TAG, "TextToSpeech initialized successfully.")
+                    flushPendingSpeechQueue()
+                } else {
+                    isTtsInitialized = false
+                    pendingSpeechQueue.clear()
+                    Log.e(TAG, "TextToSpeech initialization failed with status=$status")
+                }
+            }
+        }
+    }
+
+    private fun buildSpeechParams(): Bundle {
+        return Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+    }
+
+    private fun flushPendingSpeechQueue() {
+        while (pendingSpeechQueue.isNotEmpty()) {
+            val next = pendingSpeechQueue.removeFirst()
+            performSpeak(next.text, next.preferredLanguage, next.flushExisting)
+        }
+    }
+
+    private fun performSpeak(
+        cleanedText: String,
+        preferredLanguage: VoiceLanguage,
+        flushExisting: Boolean,
+    ) {
+        val engine = tts ?: return
+        applyTtsLocale(cleanedText, preferredLanguage)
+        val queueMode = if (flushExisting || activeUtterances == 0) {
+            TextToSpeech.QUEUE_FLUSH
+        } else {
+            TextToSpeech.QUEUE_ADD
+        }
+        if (queueMode == TextToSpeech.QUEUE_FLUSH) {
+            activeUtterances = 0
+        }
+        val utteranceId = UUID.randomUUID().toString()
+        val result = engine.speak(cleanedText, queueMode, buildSpeechParams(), utteranceId)
+        if (result == TextToSpeech.ERROR) {
+            Log.e(TAG, "tts.speak returned ERROR for utteranceId=$utteranceId")
+            if (activeUtterances == 0) {
+                _isSpeaking.value = false
+                stopSpeechDecayLoop()
             }
         }
     }
@@ -396,11 +463,17 @@ class VoiceController(context: Context) {
         val cleaned = cleanTextForSpeech(text)
         if (cleaned.isBlank()) return
         mainHandler.post {
-            if (!isTtsInitialized) return@post
-            activeUtterances = 0
-            applyTtsLocale(cleaned, preferredLanguage)
-            val utteranceId = UUID.randomUUID().toString()
-            tts?.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            if (tts == null) {
+                initTextToSpeech()
+            }
+            if (!isTtsInitialized) {
+                pendingSpeechQueue.clear()
+                pendingSpeechQueue.addLast(
+                    PendingUtterance(cleaned, preferredLanguage, flushExisting = true),
+                )
+                return@post
+            }
+            performSpeak(cleaned, preferredLanguage, flushExisting = true)
         }
     }
 
@@ -408,10 +481,16 @@ class VoiceController(context: Context) {
         val cleaned = cleanTextForSpeech(text)
         if (cleaned.isBlank()) return
         mainHandler.post {
-            if (!isTtsInitialized) return@post
-            applyTtsLocale(cleaned, preferredLanguage)
-            val utteranceId = UUID.randomUUID().toString()
-            tts?.speak(cleaned, TextToSpeech.QUEUE_ADD, null, utteranceId)
+            if (tts == null) {
+                initTextToSpeech()
+            }
+            if (!isTtsInitialized) {
+                pendingSpeechQueue.addLast(
+                    PendingUtterance(cleaned, preferredLanguage, flushExisting = false),
+                )
+                return@post
+            }
+            performSpeak(cleaned, preferredLanguage, flushExisting = false)
         }
     }
 
@@ -422,6 +501,7 @@ class VoiceController(context: Context) {
     }
 
     private fun stopSpeakingInternal() {
+        pendingSpeechQueue.clear()
         activeUtterances = 0
         _isSpeaking.value = false
         stopSpeechDecayLoop()
@@ -435,29 +515,58 @@ class VoiceController(context: Context) {
     private fun applyTtsLocale(text: String, preferredLanguage: VoiceLanguage) {
         val engine = tts ?: return
         val hasDevanagari = text.any { ch -> ch in '\u0900'..'\u097F' }
-        val targetLocale = when {
-            hasDevanagari || preferredLanguage == VoiceLanguage.HINDI -> Locale("hi", "IN")
-            else -> Locale("en", "IN")
+        val candidates = if (hasDevanagari || preferredLanguage == VoiceLanguage.HINDI) {
+            listOf(Locale("hi", "IN"), Locale("en", "IN"), Locale.US)
+        } else {
+            listOf(Locale("en", "IN"), Locale("hi", "IN"), Locale.US)
         }
 
-        val availability = engine.isLanguageAvailable(targetLocale)
-        if (availability >= TextToSpeech.LANG_AVAILABLE) {
-            engine.language = targetLocale
-        } else {
-            val fallback = if (targetLocale.language == "hi") Locale("hi") else Locale.US
-            if (engine.isLanguageAvailable(fallback) >= TextToSpeech.LANG_AVAILABLE) {
-                engine.language = fallback
+        for (candidate in candidates) {
+            val availability = engine.isLanguageAvailable(candidate)
+            if (availability >= TextToSpeech.LANG_AVAILABLE) {
+                val setResult = engine.setLanguage(candidate)
+                if (setResult != TextToSpeech.LANG_MISSING_DATA &&
+                    setResult != TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    return
+                }
             }
         }
+        Log.w(TAG, "Preferred TTS locales unavailable ($candidates); using engine default.")
     }
 
-    private fun cleanTextForSpeech(raw: String): String {
-        return raw
+    internal fun cleanTextForSpeech(raw: String): String {
+        val markdownStripped = raw
             .replace(Regex("```[\\s\\S]*?```"), " code snippet ")
             .replace(Regex("\\[([^\\]]+)\\]\\([^)]+\\)"), "$1")
             .replace(Regex("[*_`#~>]"), "")
+
+        val sb = StringBuilder(markdownStripped.length)
+        var i = 0
+        while (i < markdownStripped.length) {
+            val cp = markdownStripped.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            if (!isEmojiOrPictograph(cp)) {
+                sb.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+
+        return sb.toString()
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    private fun isEmojiOrPictograph(cp: Int): Boolean {
+        return cp == 0xFE0E ||
+            cp == 0xFE0F ||
+            cp == 0x200D ||
+            cp == 0x20E3 ||
+            cp in 0x1F000..0x1FAFF ||
+            cp in 0x2600..0x27BF ||
+            cp in 0x1F1E6..0x1F1FF ||
+            cp in 0x1F3FB..0x1F3FF ||
+            Character.getType(cp) == Character.OTHER_SYMBOL.toInt()
     }
 
     fun release() {
@@ -474,6 +583,7 @@ class VoiceController(context: Context) {
             }
             tts = null
             isTtsInitialized = false
+            isTtsInitializing = false
         }
     }
 }

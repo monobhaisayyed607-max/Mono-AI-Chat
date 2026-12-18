@@ -33,6 +33,8 @@
     <string name="settings_api_clear">Use Built-in</string>
     <string name="settings_api_mode_builtin">Active Mode: Built-in Gemini AI</string>
     <string name="settings_api_mode_custom">Active Mode: Custom API Key</string>
+    <string name="api_key_setup_title">Gemini API Key Needed</string>
+    <string name="api_key_setup_cta">Open Settings → API Key</string>
     <string name="settings_language_title">Preferred Voice Language</string>
     <string name="settings_language_desc">Select the primary voice recognition and speech language.</string>
     <string name="settings_autospeak_title">Auto-Speak Responses</string>

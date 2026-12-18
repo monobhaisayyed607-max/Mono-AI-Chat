@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.data.VoiceLanguage
 import com.google.firebase.Firebase
@@ -36,6 +37,8 @@ private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+const val MISSING_API_KEY_MESSAGE =
+    "Assalamualaikum! To chat with Mono AI, please paste your free Gemini API key in Settings → API Key."
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -63,7 +66,9 @@ data class AttachedDocument(
     val textContent: String? = null,
 )
 
-class MonoAiEngine {
+class MonoAiEngine(
+    private val appContext: Context? = null,
+) {
 
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
@@ -155,15 +160,27 @@ class MonoAiEngine {
                 systemInstructionText = systemInstructionText,
                 onDelta = { delta -> emit(delta) },
             )
+        } else if (!isFirebaseInitialized(appContext)) {
+            Log.i(TAG, "FirebaseApp not initialized and no custom Gemini API key configured.")
+            throw MissingApiKeyException()
         } else {
-            streamWithFirebaseFailover(
-                history = history,
-                userMessage = userMessage,
-                attachedImage = attachedImage,
-                attachedDocument = attachedDocument,
-                systemInstructionText = systemInstructionText,
-                onDelta = { delta -> emit(delta) },
-            )
+            try {
+                streamWithFirebaseFailover(
+                    history = history,
+                    userMessage = userMessage,
+                    attachedImage = attachedImage,
+                    attachedDocument = attachedDocument,
+                    systemInstructionText = systemInstructionText,
+                    onDelta = { delta -> emit(delta) },
+                )
+            } catch (e: IllegalStateException) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("FirebaseApp is not initialized", ignoreCase = true)) {
+                    Log.w(TAG, "FirebaseApp unavailable at runtime; prompting user for Gemini API key.", e)
+                    throw MissingApiKeyException()
+                }
+                throw e
+            }
         }
     }.flowOn(Dispatchers.IO)
 
@@ -476,4 +493,8 @@ class MonoAiEngine {
 class CustomApiHttpException(
     val statusCode: Int,
     override val message: String,
+) : Exception(message)
+
+class MissingApiKeyException(
+    override val message: String = MISSING_API_KEY_MESSAGE,
 ) : Exception(message)

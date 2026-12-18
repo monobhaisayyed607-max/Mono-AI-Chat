@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,40 +24,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MonoSettings
@@ -79,7 +60,6 @@ fun SettingsScreen(
     settings: MonoSettings,
     onBack: () -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
-    onSaveApiKey: (String) -> Unit,
     onSelectLanguage: (VoiceLanguage) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
     onToggleMute: () -> Unit,
@@ -88,12 +68,6 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-
-    var apiKeyInput by remember(settings.customApiKey) {
-        mutableStateOf(settings.customApiKey)
-    }
-    var revealKey by remember { mutableStateOf(false) }
-    var savedFeedback by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -230,177 +204,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 2. Gemini API Key Card
-                    item(key = "card_api_key") {
-                        SettingsGlassCard(
-                            modifier = Modifier.scrollDepthEffect(listState, "card_api_key"),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.Key,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.settings_api_section_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.settings_api_section_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-
-                            Spacer(modifier = Modifier.height(10.dp))
-                            val isCustomActive = settings.customApiKey.isNotBlank()
-                            LiquidGlassSurface(
-                                shape = RoundedCornerShape(12.dp),
-                                elevation = 2.dp,
-                                isHighlighted = isCustomActive,
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isCustomActive) {
-                                            stringResource(R.string.settings_api_mode_custom)
-                                        } else {
-                                            stringResource(R.string.settings_api_mode_builtin)
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedTextField(
-                                value = apiKeyInput,
-                                onValueChange = {
-                                    apiKeyInput = it
-                                    savedFeedback = false
-                                },
-                                label = { Text(stringResource(R.string.settings_api_input_label)) },
-                                placeholder = { Text(stringResource(R.string.settings_api_input_hint)) },
-                                singleLine = true,
-                                visualTransformation = if (revealKey) {
-                                    VisualTransformation.None
-                                } else {
-                                    PasswordVisualTransformation()
-                                },
-                                trailingIcon = {
-                                    IconButton(
-                                        onClick = { revealKey = !revealKey },
-                                        modifier = Modifier.testTag("toggle_api_key_visibility"),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (revealKey) {
-                                                Icons.Filled.VisibilityOff
-                                            } else {
-                                                Icons.Filled.Visibility
-                                            },
-                                            contentDescription = if (revealKey) {
-                                                "Hide API key"
-                                            } else {
-                                                "Show API key"
-                                            },
-                                        )
-                                    }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                    focusedLabelColor = MaterialTheme.colorScheme.primary,
-                                    cursorColor = MaterialTheme.colorScheme.primary,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("api_key_input"),
-                            )
-
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                LiquidGlassPressableSurface(
-                                    onClick = {
-                                        onSaveApiKey(apiKeyInput.trim())
-                                        savedFeedback = true
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    elevation = 8.dp,
-                                    customFillBrush = Brush.linearGradient(
-                                        colors = listOf(
-                                            MaterialTheme.colorScheme.primary,
-                                            MaterialTheme.colorScheme.tertiary,
-                                        ),
-                                    ),
-                                    customBorderColor = Color.White.copy(alpha = 0.5f),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("save_api_key_button"),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 13.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = if (savedFeedback) "Saved" else stringResource(R.string.settings_api_save),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = Color.White,
-                                        )
-                                    }
-                                }
-
-                                if (settings.customApiKey.isNotBlank() || apiKeyInput.isNotBlank()) {
-                                    LiquidGlassPressableSurface(
-                                        onClick = {
-                                            apiKeyInput = ""
-                                            onSaveApiKey("")
-                                            savedFeedback = true
-                                        },
-                                        shape = RoundedCornerShape(16.dp),
-                                        elevation = 4.dp,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("clear_api_key_button"),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.settings_api_clear),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. Voice Language Morphing Capsule Selection Card
+                    // 2. Voice Language Morphing Capsule Selection Card
                     item(key = "card_language") {
                         val glass = LocalMonoGlassTokens.current
                         SettingsGlassCard(
@@ -457,7 +261,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 4. Auto-Speak & Mute Card
+                    // 3. Auto-Speak & Mute Card
                     item(key = "card_voice") {
                         val glass = LocalMonoGlassTokens.current
                         SettingsGlassCard(
@@ -527,7 +331,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 5. App Info & Storage Navigation Card
+                    // 4. App Info & Storage Navigation Card
                     item(key = "card_app_info_storage") {
                         val glass = LocalMonoGlassTokens.current
                         LiquidGlassPressableSurface(
@@ -578,7 +382,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 6. Clickable About Mono AI Chat Card (App Version v1.0.0.0)
+                    // 5. Clickable About Mono AI Chat Card (App Version v1.0.0.0)
                     item(key = "card_about") {
                         val glass = LocalMonoGlassTokens.current
                         LiquidGlassPressableSurface(
