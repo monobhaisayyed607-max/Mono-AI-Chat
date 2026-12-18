@@ -98,9 +98,6 @@ class ChatHistoryRepository(context: Context) {
                                         put("attachedDocumentName", msg.attachedDocumentName)
                                     }
                                     put("isError", msg.isError)
-                                    if (msg.requiresApiKeySetup) {
-                                        put("requiresApiKeySetup", true)
-                                    }
                                     put("timestampMillis", msg.timestampMillis)
                                 },
                             )
@@ -130,6 +127,7 @@ class ChatHistoryRepository(context: Context) {
                     val messages = buildList {
                         for (j in 0 until msgsArray.length()) {
                             val mObj = msgsArray.optJSONObject(j) ?: continue
+                            if (mObj.optBoolean("requiresApiKeySetup", false)) continue
                             val msgId = mObj.optString("id", "").ifBlank { continue }
                             val docName = mObj.optString("attachedDocumentName", "").ifBlank { null }
                             add(
@@ -141,7 +139,6 @@ class ChatHistoryRepository(context: Context) {
                                     attachedDocumentName = docName,
                                     isStreaming = false,
                                     isError = mObj.optBoolean("isError", false),
-                                    requiresApiKeySetup = mObj.optBoolean("requiresApiKeySetup", false),
                                     timestampMillis = mObj.optLong("timestampMillis", System.currentTimeMillis()),
                                 ),
                             )

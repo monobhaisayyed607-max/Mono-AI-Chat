@@ -501,7 +501,7 @@ fun StorageSettingsScreen(
                             color = errorColor,
                         )
                         Text(
-                            text = "This removes saved chats, settings, API key overrides, and temporary files on this device.",
+                            text = "This removes saved chats, settings, and temporary files on this device.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

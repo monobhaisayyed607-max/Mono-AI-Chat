@@ -130,7 +130,9 @@ class VoiceController(context: Context) {
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             mainHandler.post {
-                                activeUtterances++
+                                if (activeUtterances == 0) {
+                                    activeUtterances = 1
+                                }
                                 _isSpeaking.value = true
                                 lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
                                 _speechEnergy.value = 0.72f
@@ -185,7 +187,7 @@ class VoiceController(context: Context) {
                             }
                         }
                     })
-                    Log.d(TAG, "TextToSpeech initialized successfully.")
+                    Log.d(TAG, "TextToSpeech initialized successfully. defaultEngine=${engine.defaultEngine}")
                     flushPendingSpeechQueue()
                 } else {
                     isTtsInitialized = false
@@ -198,7 +200,7 @@ class VoiceController(context: Context) {
 
     private fun buildSpeechParams(): Bundle {
         return Bundle().apply {
-            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC.toString())
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
     }
@@ -227,8 +229,14 @@ class VoiceController(context: Context) {
         }
         val utteranceId = UUID.randomUUID().toString()
         val result = engine.speak(cleanedText, queueMode, buildSpeechParams(), utteranceId)
-        if (result == TextToSpeech.ERROR) {
-            Log.e(TAG, "tts.speak returned ERROR for utteranceId=$utteranceId")
+        if (result == TextToSpeech.SUCCESS) {
+            activeUtterances++
+            _isSpeaking.value = true
+            lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
+            _speechEnergy.value = 0.72f
+            startSpeechDecayLoop()
+        } else {
+            Log.e(TAG, "tts.speak returned ERROR ($result) for utteranceId=$utteranceId")
             if (activeUtterances == 0) {
                 _isSpeaking.value = false
                 stopSpeechDecayLoop()
@@ -516,9 +524,9 @@ class VoiceController(context: Context) {
         val engine = tts ?: return
         val hasDevanagari = text.any { ch -> ch in '\u0900'..'\u097F' }
         val candidates = if (hasDevanagari || preferredLanguage == VoiceLanguage.HINDI) {
-            listOf(Locale("hi", "IN"), Locale("en", "IN"), Locale.US)
+            listOf(Locale("hi", "IN"), Locale("en", "IN"), Locale.US, Locale.ENGLISH, Locale.getDefault())
         } else {
-            listOf(Locale("en", "IN"), Locale("hi", "IN"), Locale.US)
+            listOf(Locale("en", "IN"), Locale("hi", "IN"), Locale.US, Locale.ENGLISH, Locale.getDefault())
         }
 
         for (candidate in candidates) {

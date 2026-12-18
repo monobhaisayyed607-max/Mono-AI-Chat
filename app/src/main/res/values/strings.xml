@@ -25,16 +25,6 @@
     <string name="permission_audio_denied">Microphone permission is needed for voice input. You can still type your messages below.</string>
     <string name="permission_camera_denied">Camera permission is needed to take full-resolution photos. You can still attach images from Photo Library.</string>
     <string name="settings_title">Settings</string>
-    <string name="settings_api_section_title">Gemini API Key (Optional)</string>
-    <string name="settings_api_section_desc">Mono AI runs out of the box using built-in Gemini AI. Optionally enter your own Gemini API key to route requests through your personal key.</string>
-    <string name="settings_api_input_label">Custom Gemini API Key</string>
-    <string name="settings_api_input_hint">AIza…</string>
-    <string name="settings_api_save">Save Key</string>
-    <string name="settings_api_clear">Use Built-in</string>
-    <string name="settings_api_mode_builtin">Active Mode: Built-in Gemini AI</string>
-    <string name="settings_api_mode_custom">Active Mode: Custom API Key</string>
-    <string name="api_key_setup_title">Gemini API Key Needed</string>
-    <string name="api_key_setup_cta">Open Settings → API Key</string>
     <string name="settings_language_title">Preferred Voice Language</string>
     <string name="settings_language_desc">Select the primary voice recognition and speech language.</string>
     <string name="settings_autospeak_title">Auto-Speak Responses</string>
@@ -76,7 +66,7 @@
     <string name="sheet_deep_research_desc">Explore a topic in structured detail</string>
     <string name="sheet_canvas_draft">Canvas / Draft</string>
     <string name="sheet_canvas_draft_desc">Draft polished writing, emails, or code</string>
-    <string name="sheet_settings_desc">API key, voice language, and appearance</string>
+    <string name="sheet_settings_desc">Theme, voice language, and app info</string>
     <string name="menu_attach_photo_desc">Pick an image for visual Q&amp;A</string>
     <string name="menu_voice_language">Voice Language</string>
     <string name="menu_theme">Theme</string>

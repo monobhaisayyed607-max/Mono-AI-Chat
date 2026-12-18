@@ -40,7 +40,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         if (firebaseApp == null || FirebaseApp.getApps(context).isEmpty()) {
             Log.i(
                 TAG,
-                "FirebaseApp is not initialized (missing google-services.json). Falling back to user-configured Gemini API key in Settings.",
+                "FirebaseApp is not initialized (missing google-services.json). Using built-in conversational assistant fallback.",
             )
             return
         }

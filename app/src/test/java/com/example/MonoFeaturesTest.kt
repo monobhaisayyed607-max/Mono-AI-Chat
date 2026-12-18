@@ -3,7 +3,6 @@ package com.example
 import android.content.Context
 import android.speech.RecognizerIntent
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.MissingApiKeyException
 import com.example.ai.MonoAiEngine
 import com.example.ai.configureAppCheck
 import com.example.ai.isFirebaseInitialized
@@ -30,25 +29,63 @@ import org.robolectric.annotation.Config
 class MonoFeaturesTest {
 
     @Test
-    fun `uninitialized firebase prompts for api key instead of crashing`() = runBlocking {
+    fun `uninitialized firebase uses warm built-in assistant without asking for api key`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         FirebaseApp.clearInstancesForTest()
 
         assertFalse(isFirebaseInitialized(context))
 
         val engine = MonoAiEngine(context)
-        var threwMissingKey = false
-        try {
-            engine.streamReply(
-                history = emptyList(),
-                userMessage = "Hello",
-                preferredLanguage = VoiceLanguage.HINGLISH,
-                customApiKey = "",
-            ).collect()
-        } catch (_: MissingApiKeyException) {
-            threwMissingKey = true
+        val greetingBuffer = StringBuilder()
+        engine.streamReply(
+            history = emptyList(),
+            userMessage = "hii",
+            preferredLanguage = VoiceLanguage.HINGLISH,
+            customApiKey = "",
+        ).collect { delta ->
+            greetingBuffer.append(delta)
         }
-        assertTrue("Expected MissingApiKeyException when FirebaseApp is uninitialized", threwMissingKey)
+        val greetingReply = greetingBuffer.toString()
+        assertTrue("Expected warm Salam greeting for hii, got: $greetingReply", greetingReply.contains("Assalam", ignoreCase = true))
+        assertTrue("Expected Kaise ho in greeting, got: $greetingReply", greetingReply.contains("Kaise ho", ignoreCase = true))
+        assertFalse("Must never ask for API key: $greetingReply", greetingReply.contains("API key", ignoreCase = true))
+
+        val monoBhaiBuffer = StringBuilder()
+        engine.streamReply(
+            history = emptyList(),
+            userMessage = "mono Bhai",
+            preferredLanguage = VoiceLanguage.HINGLISH,
+            customApiKey = "",
+        ).collect { delta ->
+            monoBhaiBuffer.append(delta)
+        }
+        val monoBhaiReply = monoBhaiBuffer.toString()
+        assertTrue("Expected warm reply for mono Bhai, got: $monoBhaiReply", monoBhaiReply.contains("Assalam", ignoreCase = true) && monoBhaiReply.contains("bhai", ignoreCase = true))
+        assertFalse("Must never ask for API key: $monoBhaiReply", monoBhaiReply.contains("API key", ignoreCase = true))
+
+        val hindiBuffer = StringBuilder()
+        engine.streamReply(
+            history = emptyList(),
+            userMessage = "नमस्ते, आप कौन हैं?",
+            preferredLanguage = VoiceLanguage.HINDI,
+            customApiKey = "",
+        ).collect { delta ->
+            hindiBuffer.append(delta)
+        }
+        val hindiReply = hindiBuffer.toString()
+        assertTrue("Expected Mono Sayyed / Mono AI identity in Hindi: $hindiReply", hindiReply.contains("Mono", ignoreCase = true))
+
+        val repairBuffer = StringBuilder()
+        engine.streamReply(
+            history = emptyList(),
+            userMessage = "Tell me about Mono Mobile Repair app",
+            preferredLanguage = VoiceLanguage.ENGLISH,
+            customApiKey = "",
+        ).collect { delta ->
+            repairBuffer.append(delta)
+        }
+        val repairReply = repairBuffer.toString()
+        assertTrue(repairReply.contains("v3.2.0.0") && repairReply.contains("APKPure"))
 
         // Calling configureAppCheck must never throw regardless of google-services.json presence
         configureAppCheck(context, null)

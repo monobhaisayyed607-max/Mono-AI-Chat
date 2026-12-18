@@ -37,8 +37,6 @@ private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
-const val MISSING_API_KEY_MESSAGE =
-    "Assalamualaikum! To chat with Mono AI, please paste your free Gemini API key in Settings → API Key."
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -151,19 +149,69 @@ class MonoAiEngine(
         )
 
         if (trimmedKey.isNotEmpty()) {
-            streamWithCustomKeyFailover(
-                apiKey = trimmedKey,
+            var emittedFromKey = false
+            try {
+                streamWithCustomKeyFailover(
+                    apiKey = trimmedKey,
+                    history = history,
+                    userMessage = userMessage,
+                    attachedImage = attachedImage,
+                    attachedDocument = attachedDocument,
+                    systemInstructionText = systemInstructionText,
+                    onDelta = { delta ->
+                        emittedFromKey = true
+                        emit(delta)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (emittedFromKey) throw e
+                Log.w(TAG, "Custom key call failed before response; falling back cleanly.", e)
+                if (isFirebaseInitialized(appContext)) {
+                    try {
+                        streamWithFirebaseFailover(
+                            history = history,
+                            userMessage = userMessage,
+                            attachedImage = attachedImage,
+                            attachedDocument = attachedDocument,
+                            systemInstructionText = systemInstructionText,
+                            onDelta = { delta ->
+                                emittedFromKey = true
+                                emit(delta)
+                            },
+                        )
+                        return@flow
+                    } catch (inner: CancellationException) {
+                        throw inner
+                    } catch (inner: Exception) {
+                        if (emittedFromKey) throw inner
+                        Log.w(TAG, "Firebase fallback also unavailable; using built-in assistant.", inner)
+                    }
+                }
+                MonoBuiltInAssistant.streamReply(
+                    history = history,
+                    userMessage = userMessage,
+                    preferredLanguage = preferredLanguage,
+                    attachedImage = attachedImage,
+                    attachedDocument = attachedDocument,
+                    extraContextInstructions = extraContextInstructions,
+                    onDelta = { delta -> emit(delta) },
+                )
+            }
+        } else if (!isFirebaseInitialized(appContext)) {
+            Log.i(TAG, "FirebaseApp not initialized and no Gemini API key configured; using warm built-in assistant.")
+            MonoBuiltInAssistant.streamReply(
                 history = history,
                 userMessage = userMessage,
+                preferredLanguage = preferredLanguage,
                 attachedImage = attachedImage,
                 attachedDocument = attachedDocument,
-                systemInstructionText = systemInstructionText,
+                extraContextInstructions = extraContextInstructions,
                 onDelta = { delta -> emit(delta) },
             )
-        } else if (!isFirebaseInitialized(appContext)) {
-            Log.i(TAG, "FirebaseApp not initialized and no custom Gemini API key configured.")
-            throw MissingApiKeyException()
         } else {
+            var emittedFromFirebase = false
             try {
                 streamWithFirebaseFailover(
                     history = history,
@@ -171,15 +219,27 @@ class MonoAiEngine(
                     attachedImage = attachedImage,
                     attachedDocument = attachedDocument,
                     systemInstructionText = systemInstructionText,
+                    onDelta = { delta ->
+                        emittedFromFirebase = true
+                        emit(delta)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (emittedFromFirebase) {
+                    throw e
+                }
+                Log.w(TAG, "Firebase backend unavailable in this build; using warm built-in assistant.", e)
+                MonoBuiltInAssistant.streamReply(
+                    history = history,
+                    userMessage = userMessage,
+                    preferredLanguage = preferredLanguage,
+                    attachedImage = attachedImage,
+                    attachedDocument = attachedDocument,
+                    extraContextInstructions = extraContextInstructions,
                     onDelta = { delta -> emit(delta) },
                 )
-            } catch (e: IllegalStateException) {
-                val msg = e.message.orEmpty()
-                if (msg.contains("FirebaseApp is not initialized", ignoreCase = true)) {
-                    Log.w(TAG, "FirebaseApp unavailable at runtime; prompting user for Gemini API key.", e)
-                    throw MissingApiKeyException()
-                }
-                throw e
             }
         }
     }.flowOn(Dispatchers.IO)
@@ -493,8 +553,4 @@ class MonoAiEngine(
 class CustomApiHttpException(
     val statusCode: Int,
     override val message: String,
-) : Exception(message)
-
-class MissingApiKeyException(
-    override val message: String = MISSING_API_KEY_MESSAGE,
 ) : Exception(message)
