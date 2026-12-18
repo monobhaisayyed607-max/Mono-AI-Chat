@@ -1,0 +1,479 @@
+package com.example.voice
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.example.data.VoiceLanguage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
+import java.util.UUID
+
+private const val TAG = "VoiceController"
+private const val COMPLETE_SILENCE_MS = 3000L
+private const val POSSIBLY_COMPLETE_SILENCE_MS = 2000L
+
+class VoiceController(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var isTtsInitialized = false
+    private var activeUtterances = 0
+
+    private val _isListening = MutableStateFlow(false)
+    val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _isProcessingSpeech = MutableStateFlow(false)
+    val isProcessingSpeech: StateFlow<Boolean> = _isProcessingSpeech.asStateFlow()
+
+    private val _isSpeaking = MutableStateFlow(false)
+    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _partialTranscript = MutableStateFlow("")
+    val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+
+    private val _rmsLevel = MutableStateFlow(0f)
+    val rmsLevel: StateFlow<Float> = _rmsLevel.asStateFlow()
+
+    private val _speechEnergy = MutableStateFlow(0f)
+    val speechEnergy: StateFlow<Float> = _speechEnergy.asStateFlow()
+
+    private var lastRangePulseTimeMs = 0L
+    private var isDecayLoopRunning = false
+    private var isFallbackInFlight = false
+
+    private val speechDecayRunnable = object : Runnable {
+        override fun run() {
+            if (!_isSpeaking.value) {
+                _speechEnergy.value = 0f
+                isDecayLoopRunning = false
+                return
+            }
+            val now = android.os.SystemClock.uptimeMillis()
+            val timeSincePulse = now - lastRangePulseTimeMs
+            val decayed = (_speechEnergy.value * 0.85f)
+            // Keep a gentle syllable cadence fallback if engine doesn't emit onRangeStart frequently
+            val cadenceFloor = if (timeSincePulse > 260L) {
+                0.28f + 0.20f * kotlin.math.abs(kotlin.math.sin(now * 0.011)).toFloat()
+            } else {
+                0.24f
+            }
+            _speechEnergy.value = maxOf(decayed, cadenceFloor).coerceIn(0f, 1f)
+            mainHandler.postDelayed(this, 32L)
+        }
+    }
+
+    private var onFinalTranscript: ((String) -> Unit)? = null
+    private var onSpeechError: ((String) -> Unit)? = null
+    private var onLaunchRecognizerFallback: ((Intent) -> Unit)? = null
+
+    init {
+        initTextToSpeech()
+    }
+
+    private fun startSpeechDecayLoop() {
+        if (!isDecayLoopRunning) {
+            isDecayLoopRunning = true
+            mainHandler.post(speechDecayRunnable)
+        }
+    }
+
+    private fun stopSpeechDecayLoop() {
+        isDecayLoopRunning = false
+        mainHandler.removeCallbacks(speechDecayRunnable)
+        _speechEnergy.value = 0f
+    }
+
+    private fun initTextToSpeech() {
+        tts = TextToSpeech(appContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                isTtsInitialized = true
+                tts?.setSpeechRate(1.02f)
+                tts?.setPitch(1.0f)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        mainHandler.post {
+                            activeUtterances++
+                            _isSpeaking.value = true
+                            lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
+                            _speechEnergy.value = 0.72f
+                            startSpeechDecayLoop()
+                        }
+                    }
+
+                    override fun onRangeStart(
+                        utteranceId: String?,
+                        start: Int,
+                        end: Int,
+                        frame: Int,
+                    ) {
+                        mainHandler.post {
+                            if (_isSpeaking.value) {
+                                lastRangePulseTimeMs = android.os.SystemClock.uptimeMillis()
+                                val spanBoost = ((end - start).coerceIn(1, 10) / 10f) * 0.28f
+                                _speechEnergy.value = (0.72f + spanBoost).coerceIn(0.4f, 1f)
+                            }
+                        }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        mainHandler.post {
+                            activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
+                            if (activeUtterances == 0) {
+                                _isSpeaking.value = false
+                                stopSpeechDecayLoop()
+                            }
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        mainHandler.post {
+                            activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
+                            if (activeUtterances == 0) {
+                                _isSpeaking.value = false
+                                stopSpeechDecayLoop()
+                            }
+                        }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        mainHandler.post {
+                            activeUtterances = (activeUtterances - 1).coerceAtLeast(0)
+                            if (activeUtterances == 0) {
+                                _isSpeaking.value = false
+                                stopSpeechDecayLoop()
+                            }
+                        }
+                    }
+                })
+                Log.d(TAG, "TextToSpeech initialized successfully.")
+            } else {
+                Log.e(TAG, "TextToSpeech initialization failed with status=$status")
+            }
+        }
+    }
+
+    fun buildSpeechRecognizerIntent(preferredLanguage: VoiceLanguage): Intent {
+        val primaryTag = when (preferredLanguage) {
+            VoiceLanguage.HINDI -> "hi-IN"
+            VoiceLanguage.HINGLISH, VoiceLanguage.ENGLISH -> "en-IN"
+        }
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, primaryTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primaryTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                COMPLETE_SILENCE_MS,
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                POSSIBLY_COMPLETE_SILENCE_MS,
+            )
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Hindi, Hinglish, or English")
+            putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf("hi-IN", "en-IN"))
+        }
+    }
+
+    fun startListening(
+        preferredLanguage: VoiceLanguage,
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit,
+        onFallbackIntent: (Intent) -> Unit,
+    ) {
+        mainHandler.post {
+            val hasRecordPermission = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasRecordPermission) {
+                _isListening.value = false
+                _isProcessingSpeech.value = false
+                onError("Microphone permission is required for voice input.")
+                return@post
+            }
+
+            stopSpeakingInternal()
+            onFinalTranscript = onResult
+            onSpeechError = onError
+            onLaunchRecognizerFallback = onFallbackIntent
+            isFallbackInFlight = false
+
+            val recognizerIntent = buildSpeechRecognizerIntent(preferredLanguage)
+
+            if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+                Log.w(TAG, "SpeechRecognizer service unavailable; launching ACTION_RECOGNIZE_SPEECH dialog fallback.")
+                launchFallbackDialog(recognizerIntent)
+                return@post
+            }
+
+            try {
+                speechRecognizer?.destroy()
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+                speechRecognizer = recognizer
+
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        _isListening.value = true
+                        _isProcessingSpeech.value = false
+                        _partialTranscript.value = ""
+                        _rmsLevel.value = 0.15f
+                    }
+
+                    override fun onBeginningOfSpeech() {
+                        _isListening.value = true
+                        _isProcessingSpeech.value = false
+                        _rmsLevel.value = 0.35f
+                    }
+
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val normalized = ((rmsdB + 2f) / 14f).coerceIn(0.08f, 1f)
+                        _rmsLevel.value = normalized
+                    }
+
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                    override fun onEndOfSpeech() {
+                        _isListening.value = false
+                        _isProcessingSpeech.value = true
+                        _rmsLevel.value = 0.1f
+                    }
+
+                    override fun onError(error: Int) {
+                        _isListening.value = false
+                        _isProcessingSpeech.value = false
+                        _rmsLevel.value = 0f
+
+                        val bufferedPartial = _partialTranscript.value.trim()
+                        if (error == SpeechRecognizer.ERROR_NO_MATCH && bufferedPartial.isNotEmpty()) {
+                            _partialTranscript.value = ""
+                            onFinalTranscript?.invoke(bufferedPartial)
+                            return
+                        }
+
+                        when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH,
+                            SpeechRecognizer.ERROR_AUDIO,
+                            SpeechRecognizer.ERROR_CLIENT -> {
+                                Log.w(TAG, "SpeechRecognizer error=$error; triggering ACTION_RECOGNIZE_SPEECH dialog fallback.")
+                                _partialTranscript.value = ""
+                                launchFallbackDialog(recognizerIntent)
+                            }
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                                _partialTranscript.value = ""
+                                onSpeechError?.invoke("No speech detected (timeout). Tap the mic when you're ready.")
+                            }
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                                _partialTranscript.value = ""
+                                onSpeechError?.invoke("Microphone permission is required for voice input.")
+                            }
+                            SpeechRecognizer.ERROR_NETWORK,
+                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                                _partialTranscript.value = ""
+                                onSpeechError?.invoke("Network error during voice recognition. Check your connection.")
+                            }
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                                _partialTranscript.value = ""
+                                launchFallbackDialog(recognizerIntent)
+                            }
+                            else -> {
+                                _partialTranscript.value = ""
+                                launchFallbackDialog(recognizerIntent)
+                            }
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        _isListening.value = false
+                        _isProcessingSpeech.value = false
+                        _rmsLevel.value = 0f
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val best = matches?.firstOrNull()?.trim()
+                            ?.ifEmpty { _partialTranscript.value.trim() }
+                            .orEmpty()
+                        _partialTranscript.value = ""
+                        if (best.isNotEmpty()) {
+                            onFinalTranscript?.invoke(best)
+                        } else {
+                            launchFallbackDialog(recognizerIntent)
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            .orEmpty()
+                        if (partial.isNotBlank()) {
+                            _partialTranscript.value = partial
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+
+                _isListening.value = true
+                _isProcessingSpeech.value = false
+                recognizer.startListening(recognizerIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start SpeechRecognizer; triggering fallback dialog", e)
+                _isListening.value = false
+                _isProcessingSpeech.value = false
+                _rmsLevel.value = 0f
+                launchFallbackDialog(recognizerIntent)
+            }
+        }
+    }
+
+    private fun launchFallbackDialog(intent: Intent) {
+        if (isFallbackInFlight) return
+        isFallbackInFlight = true
+        _isListening.value = false
+        _isProcessingSpeech.value = false
+        _rmsLevel.value = 0f
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {
+        }
+        onLaunchRecognizerFallback?.invoke(intent)
+    }
+
+    fun deliverFallbackTranscript(transcript: String) {
+        isFallbackInFlight = false
+        _isListening.value = false
+        _isProcessingSpeech.value = false
+        _partialTranscript.value = ""
+        val cleaned = transcript.trim()
+        if (cleaned.isNotEmpty()) {
+            onFinalTranscript?.invoke(cleaned)
+        }
+    }
+
+    fun cancelFallback() {
+        isFallbackInFlight = false
+        _isListening.value = false
+        _isProcessingSpeech.value = false
+        _partialTranscript.value = ""
+    }
+
+    fun stopListening() {
+        mainHandler.post {
+            try {
+                speechRecognizer?.stopListening()
+            } catch (e: Exception) {
+                Log.w(TAG, "stopListening error", e)
+            }
+            _isListening.value = false
+            _isProcessingSpeech.value = false
+            _rmsLevel.value = 0f
+        }
+    }
+
+    fun speakImmediate(text: String, preferredLanguage: VoiceLanguage) {
+        val cleaned = cleanTextForSpeech(text)
+        if (cleaned.isBlank()) return
+        mainHandler.post {
+            if (!isTtsInitialized) return@post
+            activeUtterances = 0
+            applyTtsLocale(cleaned, preferredLanguage)
+            val utteranceId = UUID.randomUUID().toString()
+            tts?.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        }
+    }
+
+    fun enqueueSpeechChunk(text: String, preferredLanguage: VoiceLanguage) {
+        val cleaned = cleanTextForSpeech(text)
+        if (cleaned.isBlank()) return
+        mainHandler.post {
+            if (!isTtsInitialized) return@post
+            applyTtsLocale(cleaned, preferredLanguage)
+            val utteranceId = UUID.randomUUID().toString()
+            tts?.speak(cleaned, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        }
+    }
+
+    fun stopSpeaking() {
+        mainHandler.post {
+            stopSpeakingInternal()
+        }
+    }
+
+    private fun stopSpeakingInternal() {
+        activeUtterances = 0
+        _isSpeaking.value = false
+        stopSpeechDecayLoop()
+        try {
+            tts?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "tts.stop error", e)
+        }
+    }
+
+    private fun applyTtsLocale(text: String, preferredLanguage: VoiceLanguage) {
+        val engine = tts ?: return
+        val hasDevanagari = text.any { ch -> ch in '\u0900'..'\u097F' }
+        val targetLocale = when {
+            hasDevanagari || preferredLanguage == VoiceLanguage.HINDI -> Locale("hi", "IN")
+            else -> Locale("en", "IN")
+        }
+
+        val availability = engine.isLanguageAvailable(targetLocale)
+        if (availability >= TextToSpeech.LANG_AVAILABLE) {
+            engine.language = targetLocale
+        } else {
+            val fallback = if (targetLocale.language == "hi") Locale("hi") else Locale.US
+            if (engine.isLanguageAvailable(fallback) >= TextToSpeech.LANG_AVAILABLE) {
+                engine.language = fallback
+            }
+        }
+    }
+
+    private fun cleanTextForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("```[\\s\\S]*?```"), " code snippet ")
+            .replace(Regex("\\[([^\\]]+)\\]\\([^)]+\\)"), "$1")
+            .replace(Regex("[*_`#~>]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    fun release() {
+        mainHandler.post {
+            try {
+                speechRecognizer?.destroy()
+            } catch (_: Exception) {
+            }
+            speechRecognizer = null
+            stopSpeakingInternal()
+            try {
+                tts?.shutdown()
+            } catch (_: Exception) {
+            }
+            tts = null
+            isTtsInitialized = false
+        }
+    }
+}
