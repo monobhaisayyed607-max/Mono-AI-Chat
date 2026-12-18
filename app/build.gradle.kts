@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -20,6 +21,28 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val resolvedGeminiApiKey = run {
+      fun readKeyFromFile(file: java.io.File): String? {
+        if (!file.exists()) return null
+        val props = Properties()
+        file.inputStream().use { props.load(it) }
+        return props.getProperty("GEMINI_API_KEY")
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
+      }
+      val raw = readKeyFromFile(rootProject.file(".env"))
+        ?: readKeyFromFile(rootProject.file("local.properties"))
+        ?: System.getenv("GEMINI_API_KEY")
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
+        ?: providers.gradleProperty("GEMINI_API_KEY").orNull
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
+        ?: ""
+      raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
+    buildConfigField("String", "GEMINI_API_KEY", "\"$resolvedGeminiApiKey\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -76,6 +99,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("GEMINI_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

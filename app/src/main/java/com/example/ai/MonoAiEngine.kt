@@ -149,28 +149,45 @@ class MonoAiEngine(
         extraContextInstructions: String = "",
     ): Flow<String> = flow {
         val apiKey = resolveConfiguredGeminiApiKey(customApiKey)
+        Log.d(
+            TAG,
+            "streamReply: hasGeminiApiKey=${apiKey.isNotEmpty()}, firebaseInitialized=${isFirebaseInitialized(appContext)}, endpoint=$GEMINI_REST_ENDPOINT",
+        )
         val systemInstructionText = buildSystemInstructionText(
             preferredLanguage = preferredLanguage,
             extraContextInstructions = extraContextInstructions,
         )
 
         if (apiKey.isNotEmpty()) {
-            val replyText = withTimeout(PRIMARY_TIMEOUT_MS) {
-                callGeminiRestGenerateContent(
-                    apiKey = apiKey,
-                    history = history,
-                    userMessage = userMessage,
-                    attachedImage = attachedImage,
-                    attachedDocument = attachedDocument,
-                    systemInstructionText = systemInstructionText,
+            val replyText = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    callGeminiRestGenerateContent(
+                        apiKey = apiKey,
+                        history = history,
+                        userMessage = userMessage,
+                        attachedImage = attachedImage,
+                        attachedDocument = attachedDocument,
+                        systemInstructionText = systemInstructionText,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(
+                    TAG,
+                    "Gemini REST call failed (${e.javaClass.simpleName}): ${e.message}",
+                    e,
                 )
+                throw e
             }
             if (replyText.isNotBlank()) {
                 emit(replyText)
             } else {
+                Log.e(TAG, "Gemini REST returned blank text despite HTTP 2xx response.")
                 throw IOException("Gemini returned an empty response. Please try again.")
             }
         } else if (isFirebaseInitialized(appContext)) {
+            Log.d(TAG, "Using Firebase AI Logic fallback because BuildConfig.GEMINI_API_KEY is empty.")
             streamWithFirebaseFailover(
                 history = history,
                 userMessage = userMessage,
@@ -182,7 +199,7 @@ class MonoAiEngine(
         } else {
             Log.e(
                 TAG,
-                "Gemini API key is not configured in BuildConfig.GEMINI_API_KEY and FirebaseApp is not initialized.",
+                "Gemini API key is empty in BuildConfig.GEMINI_API_KEY and FirebaseApp is not initialized.",
             )
             throw IOException(
                 "Unable to connect to Gemini AI right now. Please check your internet connection or build configuration.",
@@ -289,14 +306,21 @@ class MonoAiEngine(
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
+        Log.d(TAG, "Sending POST to $GEMINI_REST_ENDPOINT (historyTurns=${history.size})")
         okHttpClient.newCall(request).execute().use { response ->
             val responseBody = response.body?.string().orEmpty()
+            Log.d(TAG, "Gemini REST HTTP status=${response.code}, bodyLength=${responseBody.length}")
             if (!response.isSuccessful) {
                 val parsedMessage = parseGeminiErrorMessage(responseBody)
                     ?: "Gemini API request failed (HTTP ${response.code})."
+                Log.e(
+                    TAG,
+                    "Gemini REST HTTP ${response.code} error: $parsedMessage | rawBody=${responseBody.take(500)}",
+                )
                 throw CustomApiHttpException(response.code, parsedMessage)
             }
             if (responseBody.isBlank()) {
+                Log.e(TAG, "Gemini REST HTTP ${response.code} returned an empty response body.")
                 throw IOException("Empty response body from Gemini API.")
             }
             return extractTextFromGenerateContentResponse(responseBody)
