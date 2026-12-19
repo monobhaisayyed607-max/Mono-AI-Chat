@@ -3,6 +3,8 @@ package com.example
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -31,7 +33,6 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
 import com.example.ui.AssistantStatus
 import com.example.ui.MonoViewModel
-import com.example.ui.components.AssistantOverlay
 import com.example.ui.components.LiquidGlassNavigationDrawer
 import com.example.ui.screens.AboutAppScreen
 import com.example.ui.screens.CameraScreen
@@ -60,28 +61,67 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure Firebase App Check before Compose UI, ViewModels, or any Firebase operation
-        configureAppCheck(this, intent)
+        val oldHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val sw = java.io.StringWriter()
+                val pw = java.io.PrintWriter(sw)
+                throwable.printStackTrace(pw)
+                val stackTraceStr = sw.toString()
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-        )
-
-        setContent {
-            MonoAiApp(
-                onThemeChanged = { isDark ->
-                    val style = if (isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                runOnUiThread {
+                    val scrollView = ScrollView(this)
+                    val textView = TextView(this).apply {
+                        text = "CRASH DURING STARTUP:\n\n$stackTraceStr"
+                        setTextColor(android.graphics.Color.RED)
+                        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setPadding(32, 32, 32, 32)
+                        setBackgroundColor(android.graphics.Color.WHITE)
                     }
-                    enableEdgeToEdge(
-                        statusBarStyle = style,
-                        navigationBarStyle = style,
-                    )
-                },
+                    scrollView.addView(textView)
+                    setContentView(scrollView)
+                }
+            } catch (e: Exception) {
+                oldHandler?.uncaughtException(thread, throwable)
+            }
+        }
+
+        try {
+            try {
+                configureAppCheck(this, intent)
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "AppCheck init error", e)
+            }
+
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             )
+
+            setContent {
+                MonoAiApp(
+                    onThemeChanged = { isDark ->
+                        val style = if (isDark) {
+                            SystemBarStyle.dark(Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        }
+                        enableEdgeToEdge(
+                            statusBarStyle = style,
+                            navigationBarStyle = style,
+                        )
+                    },
+                )
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "onCreate fatal error", e)
+            val textView = TextView(this).apply {
+                text = "FATAL ONCREATE ERROR:\n\n${e.localizedMessage}\n\n${e.stackTraceToString()}"
+                setTextColor(android.graphics.Color.RED)
+                setPadding(32, 32, 32, 32)
+                setBackgroundColor(android.graphics.Color.WHITE)
+            }
+            setContentView(textView)
         }
     }
 }
