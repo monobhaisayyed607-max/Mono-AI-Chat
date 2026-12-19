@@ -106,4 +106,13 @@
     <string name="chat_locked_title">Chat Locked</string>
     <string name="chat_locked_desc">This conversation is hidden on this device. Tap below to unlock and view messages.</string>
     <string name="chat_unlock_action">Unlock Chat</string>
+    <string name="assistant_overlay_title">Mono AI</string>
+    <string name="assistant_overlay_subtitle">Listening live…</string>
+    <string name="assistant_overlay_ready_hint">Tap the mic to speak</string>
+    <string name="assistant_overlay_permission_prompt">Allow microphone access to talk with Mono AI</string>
+    <string name="assistant_overlay_allow_mic">Allow Mic</string>
+    <string name="assistant_overlay_expand">Open Chat</string>
+    <string name="assistant_overlay_close">Dismiss assistant overlay</string>
+    <string name="assistant_overlay_listening_hint">Go ahead, I’m listening…</string>
+    <string name="assistant_overlay_heard_label">Heard</string>
 </resources>
