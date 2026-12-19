@@ -68,11 +68,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
 
-        val isAssistantLaunch = intent?.action == Intent.ACTION_ASSIST || intent?.getBooleanExtra("is_assistant_overlay", false) == true
-
         setContent {
             MonoAiApp(
-                isAssistantLaunch = isAssistantLaunch,
                 onThemeChanged = { isDark ->
                     val style = if (isDark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -91,7 +88,6 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MonoAiApp(
-    isAssistantLaunch: Boolean = false,
     onThemeChanged: (Boolean) -> Unit,
     monoViewModel: MonoViewModel = viewModel(),
 ) {
@@ -101,7 +97,6 @@ fun MonoAiApp(
     val uiState by monoViewModel.uiState.collectAsStateWithLifecycle()
     val isDarkTheme = uiState.settings.isDarkTheme
     var drawerVisible by rememberSaveable { mutableStateOf(false) }
-    var assistantOverlayVisible by rememberSaveable { mutableStateOf(isAssistantLaunch) }
 
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
@@ -365,21 +360,6 @@ fun MonoAiApp(
                 onNewChat = {
                     monoViewModel.clearChat()
                     navigateBackToChat()
-                },
-            )
-
-            AssistantOverlay(
-                visible = assistantOverlayVisible,
-                uiState = uiState,
-                onStartVoiceInput = monoViewModel::startVoiceInput,
-                onStopVoiceInput = monoViewModel::stopVoiceInput,
-                onStopSpeaking = monoViewModel::stopSpeaking,
-                onExpandToChat = {
-                    assistantOverlayVisible = false
-                    navigateBackToChat()
-                },
-                onDismiss = {
-                    assistantOverlayVisible = false
                 },
             )
         }
