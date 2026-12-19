@@ -34,12 +34,13 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "MonoAiEngine"
-private const val GEMINI_REST_MODEL = "gemini-3.5-flash-lite"
+private const val GEMINI_REST_MODEL = "gemini-2.5-flash"
+private const val GEMINI_REST_FALLBACK_MODEL = "gemini-2.0-flash"
 private const val GEMINI_REST_ENDPOINT =
     "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_REST_MODEL:generateContent"
 private const val GEMINI_API_KEY_PLACEHOLDER = "GEMINI_API_KEY_DEFAULT_VALUE"
-private const val FIREBASE_PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FIREBASE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val FIREBASE_PRIMARY_MODEL = "gemini-2.5-flash"
+private const val FIREBASE_FALLBACK_MODEL = "gemini-2.0-flash"
 private const val PRIMARY_TIMEOUT_MS = 30_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
@@ -105,16 +106,12 @@ class MonoAiEngine(
 
     private fun createFirebaseModel(
         modelName: String,
-        thinkingLevel: ThinkingLevel,
         systemInstructionText: String,
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         generationConfig = generationConfig {
             temperature = 0.7f
             topP = 0.9f
-            thinkingConfig = thinkingConfig {
-                this.thinkingLevel = thinkingLevel
-            }
         },
         systemInstruction = content {
             text(systemInstructionText)
@@ -227,20 +224,20 @@ class MonoAiEngine(
             }
             text(effectivePrompt)
         }
-        val historyContents = history.map { turn ->
+        val sanitizedHistory = sanitizeHistoryTurns(history)
+        val historyContents = sanitizedHistory.map { turn ->
             content(role = if (turn.isUser) "user" else "model") {
                 text(turn.text)
             }
         }
         val models = listOf(
-            FIREBASE_PRIMARY_MODEL to ThinkingLevel.LOW,
-            FIREBASE_FALLBACK_MODEL to ThinkingLevel.MINIMAL,
+            FIREBASE_PRIMARY_MODEL,
+            FIREBASE_FALLBACK_MODEL,
         )
-        for ((modelName, thinkingLevel) in models) {
+        for (modelName in models) {
             try {
                 val model = createFirebaseModel(
                     modelName = modelName,
-                    thinkingLevel = thinkingLevel,
                     systemInstructionText = systemInstructionText,
                 )
                 val response = withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -259,6 +256,26 @@ class MonoAiEngine(
             }
         }
         return null
+    }
+
+    private fun sanitizeHistoryTurns(history: List<ConversationTurn>): List<ConversationTurn> {
+        val cleaned = mutableListOf<ConversationTurn>()
+        for (turn in history) {
+            val trimmed = turn.text.trim()
+            if (trimmed.isEmpty()) continue
+            if (cleaned.isEmpty() && !turn.isUser) continue
+            if (cleaned.isNotEmpty() && cleaned.last().isUser == turn.isUser) {
+                val prev = cleaned.removeAt(cleaned.lastIndex)
+                cleaned.add(prev.copy(text = "${prev.text}\n$trimmed"))
+            } else {
+                cleaned.add(turn.copy(text = trimmed))
+            }
+        }
+        // Keep the trailing turn as a model reply so the new user prompt alternates cleanly
+        while (cleaned.isNotEmpty() && cleaned.last().isUser) {
+            cleaned.removeAt(cleaned.lastIndex)
+        }
+        return cleaned
     }
 
     internal fun buildFriendlyFallbackReply(
@@ -325,31 +342,54 @@ class MonoAiEngine(
             attachedDocument = attachedDocument,
             systemInstructionText = systemInstructionText,
         )
+        val bodyBytes = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val models = listOf(GEMINI_REST_MODEL, GEMINI_REST_FALLBACK_MODEL)
+        var lastError: IOException? = null
+        var stopRetrying = false
 
-        val exactUrl = "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_REST_MODEL:generateContent?key=$apiKey"
-        val request = Request.Builder()
-            .url(exactUrl)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        for (modelName in models) {
+            if (stopRetrying) break
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("x-goog-api-key", apiKey)
+                .post(bodyBytes)
+                .build()
 
-        Log.d(TAG, "Sending POST to exact endpoint (historyTurns=${history.size})")
-        okHttpClient.newCall(request).execute().use { response ->
-            val responseBody = response.body?.string().orEmpty()
-            Log.d(TAG, "Gemini REST HTTP status=${response.code}, bodyLength=${responseBody.length}")
-            if (!response.isSuccessful) {
-                val parsedMessage = parseGeminiErrorMessage(responseBody)
-                    ?: responseBody.take(300).ifBlank { "Gemini API request failed (HTTP ${response.code})." }
-                val detailedError = "HTTP ${response.code}: $parsedMessage"
-                Log.e(TAG, "Gemini REST error: $detailedError")
-                throw IOException(detailedError)
+            Log.d(TAG, "Sending POST to $endpoint (historyTurns=${history.size})")
+            try {
+                okHttpClient.newCall(request).execute().use { response ->
+                    val responseBody = response.body?.string().orEmpty()
+                    Log.d(TAG, "Gemini REST [$modelName] HTTP status=${response.code}, bodyLength=${responseBody.length}")
+                    if (!response.isSuccessful) {
+                        val parsedMessage = parseGeminiErrorMessage(responseBody)
+                            ?: responseBody.take(300).ifBlank { "Gemini API request failed (HTTP ${response.code})." }
+                        val detailedError = "HTTP ${response.code} ($modelName): $parsedMessage"
+                        Log.e(TAG, "Gemini REST error: $detailedError")
+                        lastError = IOException(detailedError)
+                        if (response.code == 401 || response.code == 403) {
+                            // Invalid/restricted key won't succeed on another model
+                            stopRetrying = true
+                        }
+                        return@use
+                    }
+                    if (responseBody.isBlank()) {
+                        lastError = IOException("HTTP ${response.code}: Empty response body from Gemini API ($modelName).")
+                        return@use
+                    }
+                    val extracted = extractTextFromGenerateContentResponse(responseBody)
+                    if (extracted.isNotBlank()) {
+                        return extracted
+                    }
+                    lastError = IOException("Gemini API returned empty text candidate ($modelName).")
+                }
+            } catch (e: IOException) {
+                lastError = e
+                Log.w(TAG, "Gemini REST [$modelName] failed: ${e.message}")
             }
-            if (responseBody.isBlank()) {
-                Log.e(TAG, "Gemini REST HTTP ${response.code} returned an empty response body.")
-                throw IOException("HTTP ${response.code}: Empty response body from Gemini API.")
-            }
-            return extractTextFromGenerateContentResponse(responseBody)
         }
+        throw lastError ?: IOException("Gemini REST request failed for all configured models.")
     }
 
     internal fun buildGenerateContentRequestBody(
@@ -392,7 +432,7 @@ class MonoAiEngine(
         }
 
         val contentsArray = JSONArray().apply {
-            history.forEach { turn ->
+            sanitizeHistoryTurns(history).forEach { turn ->
                 put(
                     JSONObject().apply {
                         put("role", if (turn.isUser) "user" else "model")

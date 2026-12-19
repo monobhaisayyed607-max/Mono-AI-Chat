@@ -25,6 +25,7 @@ android {
     val resolvedGeminiApiKey = run {
       fun normalizeKey(value: String?): String? = value
         ?.trim()
+        ?.trim('"', '\'')
         ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
 
       fun readKeyFromFile(file: java.io.File): String? = runCatching {

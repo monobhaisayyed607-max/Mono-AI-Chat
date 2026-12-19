@@ -31,7 +31,7 @@ class MonoFeaturesTest {
     @Test
     fun `gemini rest endpoint uses 3_5 flash lite and ignores placeholder key`() = runBlocking {
         assertEquals(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
             MonoAiEngine.buildGenerateContentUrl(),
         )
         assertEquals(
@@ -57,11 +57,14 @@ class MonoFeaturesTest {
         assertTrue(systemText.contains("English"))
 
         val payload = engine.buildGenerateContentRequestBody(
-            history = listOf(ConversationTurn(isUser = true, text = "hii")),
+            history = listOf(
+                ConversationTurn(isUser = true, text = "hii"),
+                ConversationTurn(isUser = false, text = "Assalamualaikum! How can I help?"),
+            ),
             userMessage = "Mumbai to Pune train routes?",
             systemInstructionText = systemText,
         )
-        assertEquals(2, payload.getJSONArray("contents").length())
+        assertEquals(3, payload.getJSONArray("contents").length())
         assertTrue(payload.has("systemInstruction"))
 
         val sampleResponse = """
