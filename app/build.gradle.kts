@@ -23,22 +23,21 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     val resolvedGeminiApiKey = run {
-      fun readKeyFromFile(file: java.io.File): String? {
-        if (!file.exists()) return null
+      fun normalizeKey(value: String?): String? = value
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
+
+      fun readKeyFromFile(file: java.io.File): String? = runCatching {
+        if (!file.exists()) return@runCatching null
         val props = Properties()
         file.inputStream().use { props.load(it) }
-        return props.getProperty("GEMINI_API_KEY")
-          ?.trim()
-          ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
-      }
-      val raw = readKeyFromFile(rootProject.file(".env"))
+        normalizeKey(props.getProperty("GEMINI_API_KEY"))
+      }.getOrNull()
+
+      val raw = normalizeKey(System.getenv("GEMINI_API_KEY"))
+        ?: readKeyFromFile(rootProject.file(".env"))
+        ?: normalizeKey(providers.gradleProperty("GEMINI_API_KEY").orNull)
         ?: readKeyFromFile(rootProject.file("local.properties"))
-        ?: System.getenv("GEMINI_API_KEY")
-          ?.trim()
-          ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
-        ?: providers.gradleProperty("GEMINI_API_KEY").orNull
-          ?.trim()
-          ?.takeIf { it.isNotEmpty() && it != "GEMINI_API_KEY_DEFAULT_VALUE" }
         ?: ""
       raw.replace("\\", "\\\\").replace("\"", "\\\"")
     }

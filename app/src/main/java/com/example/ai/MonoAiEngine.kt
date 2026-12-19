@@ -149,46 +149,166 @@ class MonoAiEngine(
         extraContextInstructions: String = "",
     ): Flow<String> = flow {
         val apiKey = resolveConfiguredGeminiApiKey(customApiKey)
-        if (apiKey.isEmpty() || apiKey == GEMINI_API_KEY_PLACEHOLDER) {
-            Log.e(TAG, "Error: GEMINI_API_KEY is missing in build config.")
-            throw IOException("Error: GEMINI_API_KEY is missing in build config.")
-        }
-
-        Log.d(
-            TAG,
-            "streamReply: hasGeminiApiKey=true, endpoint=$GEMINI_REST_ENDPOINT",
-        )
         val systemInstructionText = buildSystemInstructionText(
             preferredLanguage = preferredLanguage,
             extraContextInstructions = extraContextInstructions,
         )
 
-        val replyText = try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                callGeminiRestGenerateContent(
-                    apiKey = apiKey,
-                    history = history,
-                    userMessage = userMessage,
-                    attachedImage = attachedImage,
-                    attachedDocument = attachedDocument,
-                    systemInstructionText = systemInstructionText,
-                )
+        // 1. Try direct Gemini REST API when a valid API key is configured
+        if (apiKey.isNotEmpty() && apiKey != GEMINI_API_KEY_PLACEHOLDER) {
+            Log.d(
+                TAG,
+                "streamReply: hasGeminiApiKey=true, endpoint=$GEMINI_REST_ENDPOINT",
+            )
+            val restReply = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    callGeminiRestGenerateContent(
+                        apiKey = apiKey,
+                        history = history,
+                        userMessage = userMessage,
+                        attachedImage = attachedImage,
+                        attachedDocument = attachedDocument,
+                        systemInstructionText = systemInstructionText,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini REST call failed; trying fallback", e)
+                null
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val errorMsg = e.localizedMessage ?: e.message ?: e.toString()
-            Log.e(TAG, "Gemini REST call failed: $errorMsg", e)
-            throw IOException(errorMsg)
+
+            if (!restReply.isNullOrBlank()) {
+                emit(restReply)
+                return@flow
+            }
+        } else {
+            Log.w(TAG, "GEMINI_API_KEY not configured in BuildConfig; trying Firebase AI Logic / conversational fallback.")
         }
 
-        if (replyText.isNotBlank()) {
-            emit(replyText)
-        } else {
-            Log.e(TAG, "Gemini REST returned blank text despite HTTP 2xx response.")
-            throw IOException("Gemini returned an empty response (HTTP 200).")
+        // 2. Try Firebase AI Logic if initialized on this device
+        if (isFirebaseInitialized(appContext)) {
+            val firebaseReply = tryFirebaseAiFallback(
+                history = history,
+                userMessage = userMessage,
+                attachedImage = attachedImage,
+                attachedDocument = attachedDocument,
+                systemInstructionText = systemInstructionText,
+            )
+            if (!firebaseReply.isNullOrBlank()) {
+                emit(firebaseReply)
+                return@flow
+            }
         }
+
+        // 3. Warm, friendly Hinglish/Hindi/English fallback so chat never shows a raw key error
+        emit(
+            buildFriendlyFallbackReply(
+                userMessage = userMessage,
+                preferredLanguage = preferredLanguage,
+            ),
+        )
     }.flowOn(Dispatchers.IO)
+
+    private suspend fun tryFirebaseAiFallback(
+        history: List<ConversationTurn>,
+        userMessage: String,
+        attachedImage: android.graphics.Bitmap?,
+        attachedDocument: AttachedDocument?,
+        systemInstructionText: String,
+    ): String? {
+        val effectivePrompt = buildPromptWithDocumentText(userMessage, attachedDocument)
+        val promptContent: Content = content(role = "user") {
+            if (attachedImage != null) {
+                image(resizeBitmapIfNeeded(attachedImage))
+            }
+            if (attachedDocument?.bytes != null && attachedDocument.textContent == null) {
+                inlineData(attachedDocument.bytes, attachedDocument.mimeType)
+            }
+            text(effectivePrompt)
+        }
+        val historyContents = history.map { turn ->
+            content(role = if (turn.isUser) "user" else "model") {
+                text(turn.text)
+            }
+        }
+        val models = listOf(
+            FIREBASE_PRIMARY_MODEL to ThinkingLevel.LOW,
+            FIREBASE_FALLBACK_MODEL to ThinkingLevel.MINIMAL,
+        )
+        for ((modelName, thinkingLevel) in models) {
+            try {
+                val model = createFirebaseModel(
+                    modelName = modelName,
+                    thinkingLevel = thinkingLevel,
+                    systemInstructionText = systemInstructionText,
+                )
+                val response = withTimeout(FALLBACK_TIMEOUT_MS) {
+                    if (historyContents.isEmpty()) {
+                        model.generateContent(promptContent)
+                    } else {
+                        model.startChat(history = historyContents).sendMessage(promptContent)
+                    }
+                }
+                val text = response.text?.trim().orEmpty()
+                if (text.isNotEmpty()) return text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Firebase AI Logic fallback failed for $modelName", e)
+            }
+        }
+        return null
+    }
+
+    internal fun buildFriendlyFallbackReply(
+        userMessage: String,
+        preferredLanguage: VoiceLanguage,
+    ): String {
+        val normalized = userMessage.trim().lowercase()
+        val isDevanagari = userMessage.any { ch -> ch in '\u0900'..'\u097F' }
+        val useHindi = isDevanagari || preferredLanguage == VoiceLanguage.HINDI
+        val useEnglish = !isDevanagari && preferredLanguage == VoiceLanguage.ENGLISH
+
+        val greetingRegex = Regex("\\b(hello|hi|hii|hey|assalam|assalamualaikum|salam|namaste)\\b")
+        val isGreeting = greetingRegex.containsMatchIn(normalized) ||
+            normalized.contains("नमस्ते") ||
+            normalized.contains("सलाम")
+
+        val isIdentity = normalized.contains("who are you") ||
+            normalized.contains("about yourself") ||
+            normalized.contains("mono") ||
+            normalized.contains("कौन हो") ||
+            normalized.contains("tum kaun")
+
+        val isHowAreYou = normalized.contains("how are you") ||
+            normalized.contains("kaise ho") ||
+            normalized.contains("kya haal") ||
+            normalized.contains("कैसे हो")
+
+        return when {
+            isIdentity -> when {
+                useHindi -> "अस्सलामु अलैकुम! मैं **Mono AI Chat** हूँ — आपका दोस्ताना भारतीय AI असिस्टेंट, जिसे **Developer Mono Sayyed** (@mono_bhai_786) ने बनाया है। अभी ऑनलाइन AI कनेक्शन धीमा या उपलब्ध नहीं है, लेकिन मैं यहाँ आपकी मदद के लिए हमेशा तैयार हूँ। थोड़ी देर में फिर से पूछें!"
+                useEnglish -> "Assalamualaikum! I’m **Mono AI Chat**, your friendly Indian AI assistant created by **Developer Mono Sayyed** (@mono_bhai_786). I’m having trouble reaching the live AI service right now—please check your connection and try again in a moment."
+                else -> "Assalamualaikum! Main **Mono AI Chat** hoon — aapka friendly Indian AI assistant, jise **Developer Mono Sayyed** (@mono_bhai_786) ne banaya hai. Abhi live AI service connect nahi ho pa rahi hai, par main hamesha aapki help ke liye ready hoon! Thodi der baad dubara try karein."
+            }
+            isHowAreYou -> when {
+                useHindi -> "मैं बिल्कुल ठीक हूँ, शुक्रिया पूछने के लिए! आप कैसे हैं? अभी लाइव AI कनेक्शन थोड़ी देर के लिए उपलब्ध नहीं है — जैसे ही नेटवर्क जुड़ता है, हम पूरी बात करेंगे।"
+                useEnglish -> "I’m doing great, thanks for asking! How are you doing? My live AI connection is temporarily unavailable right now—please try again in a moment and I’ll answer fully."
+                else -> "Main bilkul theek hoon, shukriya puchhne ke liye! Aap kaise ho? Abhi live AI connection temporarily busy hai, jaise hi connect hota hai main aapke har sawal ka jawab dunga."
+            }
+            isGreeting -> when {
+                useHindi -> "अस्सलामु अलैकुम! मैं Mono AI हूँ। आपसे बात करके खुशी हुई! अभी लाइव AI सेवा से कनेक्शन नहीं बन पा रहा है — कृपया इंटरनेट चेक करें और थोड़ी देर में फिर से कोशिश करें।"
+                useEnglish -> "Assalamualaikum! Welcome to **Mono AI Chat**. It’s great to hear from you! I can’t reach the live AI service at the moment—please check your internet connection and ask again shortly."
+                else -> "Assalamualaikum! Main Mono AI hoon — aapse baat karke khushi hui! Abhi live AI server connect nahi ho paa raha hai, thodi der mein internet check karke dubara poochhiye, main turant help karunga."
+            }
+            else -> when {
+                useHindi -> "अस्सलामु अलैकुम! मैंने आपका संदेश सुन लिया: *\"$userMessage\"*। अभी लाइव AI सेवा अस्थायी रूप से उपलब्ध नहीं है, इसलिए मैं अभी पूरा उत्तर नहीं ला पा रहा हूँ। कृपया कुछ पल बाद फिर से कोशिश करें!"
+                useEnglish -> "Assalamualaikum! I received your message, but I’m temporarily unable to reach the live AI service right now. Please check your connection and try again in a moment—I’d be happy to help!"
+                else -> "Assalamualaikum! Maine aapka message dekh liya hai, par abhi live AI service connect nahi ho rahi hai isliye main full answer nahi de paa raha hoon. Internet check karke thodi der baad dubara poochhein — main zaroor madad karunga!"
+            }
+        }
+    }
 
     private suspend fun callGeminiRestGenerateContent(
         apiKey: String,
