@@ -1,10 +1,7 @@
 package com.example
 
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import android.widget.ScrollView
-import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -61,67 +58,34 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val oldHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        // Initialize Firebase App Check asynchronously on background thread to prevent main thread blocking
+        Thread {
             try {
-                val sw = java.io.StringWriter()
-                val pw = java.io.PrintWriter(sw)
-                throwable.printStackTrace(pw)
-                val stackTraceStr = sw.toString()
+                configureAppCheck(applicationContext, intent)
+            } catch (e: Exception) {
+                android.util.Log.e("MainActivity", "AppCheck background init error", e)
+            }
+        }.start()
 
-                runOnUiThread {
-                    val scrollView = ScrollView(this)
-                    val textView = TextView(this).apply {
-                        text = "CRASH DURING STARTUP:\n\n$stackTraceStr"
-                        setTextColor(android.graphics.Color.RED)
-                        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
-                        setPadding(32, 32, 32, 32)
-                        setBackgroundColor(android.graphics.Color.WHITE)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+        )
+
+        setContent {
+            MonoAiApp(
+                onThemeChanged = { isDark ->
+                    val style = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     }
-                    scrollView.addView(textView)
-                    setContentView(scrollView)
-                }
-            } catch (e: Exception) {
-                oldHandler?.uncaughtException(thread, throwable)
-            }
-        }
-
-        try {
-            try {
-                configureAppCheck(this, intent)
-            } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "AppCheck init error", e)
-            }
-
-            enableEdgeToEdge(
-                statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                    enableEdgeToEdge(
+                        statusBarStyle = style,
+                        navigationBarStyle = style,
+                    )
+                },
             )
-
-            setContent {
-                MonoAiApp(
-                    onThemeChanged = { isDark ->
-                        val style = if (isDark) {
-                            SystemBarStyle.dark(Color.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                        }
-                        enableEdgeToEdge(
-                            statusBarStyle = style,
-                            navigationBarStyle = style,
-                        )
-                    },
-                )
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("MainActivity", "onCreate fatal error", e)
-            val textView = TextView(this).apply {
-                text = "FATAL ONCREATE ERROR:\n\n${e.localizedMessage}\n\n${e.stackTraceToString()}"
-                setTextColor(android.graphics.Color.RED)
-                setPadding(32, 32, 32, 32)
-                setBackgroundColor(android.graphics.Color.WHITE)
-            }
-            setContentView(textView)
         }
     }
 }
