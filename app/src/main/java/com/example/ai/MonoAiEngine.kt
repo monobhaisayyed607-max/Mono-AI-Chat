@@ -149,141 +149,48 @@ class MonoAiEngine(
         extraContextInstructions: String = "",
     ): Flow<String> = flow {
         val apiKey = resolveConfiguredGeminiApiKey(customApiKey)
+        if (apiKey.isEmpty() || apiKey == GEMINI_API_KEY_PLACEHOLDER) {
+            Log.e(TAG, "Error: GEMINI_API_KEY is missing in build config.")
+            throw IOException("Error: GEMINI_API_KEY is missing in build config.")
+        }
+
         Log.d(
             TAG,
-            "streamReply: hasGeminiApiKey=${apiKey.isNotEmpty()}, firebaseInitialized=${isFirebaseInitialized(appContext)}, endpoint=$GEMINI_REST_ENDPOINT",
+            "streamReply: hasGeminiApiKey=true, endpoint=$GEMINI_REST_ENDPOINT",
         )
         val systemInstructionText = buildSystemInstructionText(
             preferredLanguage = preferredLanguage,
             extraContextInstructions = extraContextInstructions,
         )
 
-        if (apiKey.isNotEmpty()) {
-            val replyText = try {
-                withTimeout(PRIMARY_TIMEOUT_MS) {
-                    callGeminiRestGenerateContent(
-                        apiKey = apiKey,
-                        history = history,
-                        userMessage = userMessage,
-                        attachedImage = attachedImage,
-                        attachedDocument = attachedDocument,
-                        systemInstructionText = systemInstructionText,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(
-                    TAG,
-                    "Gemini REST call failed (${e.javaClass.simpleName}): ${e.message}",
-                    e,
-                )
-                throw e
-            }
-            if (replyText.isNotBlank()) {
-                emit(replyText)
-            } else {
-                Log.e(TAG, "Gemini REST returned blank text despite HTTP 2xx response.")
-                throw IOException("Gemini returned an empty response. Please try again.")
-            }
-        } else if (isFirebaseInitialized(appContext)) {
-            Log.d(TAG, "Using Firebase AI Logic fallback because BuildConfig.GEMINI_API_KEY is empty.")
-            streamWithFirebaseFailover(
-                history = history,
-                userMessage = userMessage,
-                attachedImage = attachedImage,
-                attachedDocument = attachedDocument,
-                systemInstructionText = systemInstructionText,
-                onDelta = { delta -> emit(delta) },
-            )
-        } else {
-            Log.e(
-                TAG,
-                "Gemini API key is empty in BuildConfig.GEMINI_API_KEY and FirebaseApp is not initialized.",
-            )
-            throw IOException(
-                "Unable to connect to Gemini AI right now. Please check your internet connection or build configuration.",
-            )
-        }
-    }.flowOn(Dispatchers.IO)
-
-    private suspend fun streamWithFirebaseFailover(
-        history: List<ConversationTurn>,
-        userMessage: String,
-        attachedImage: android.graphics.Bitmap?,
-        attachedDocument: AttachedDocument?,
-        systemInstructionText: String,
-        onDelta: suspend (String) -> Unit,
-    ) {
-        val primaryModel by lazy {
-            createFirebaseModel(
-                modelName = FIREBASE_PRIMARY_MODEL,
-                thinkingLevel = ThinkingLevel.LOW,
-                systemInstructionText = systemInstructionText,
-            )
-        }
-        val fallbackModel by lazy {
-            createFirebaseModel(
-                modelName = FIREBASE_FALLBACK_MODEL,
-                thinkingLevel = ThinkingLevel.MINIMAL,
-                systemInstructionText = systemInstructionText,
-            )
-        }
-
-        val firebaseHistory: List<Content> = history.map { turn ->
-            content(role = if (turn.isUser) "user" else "model") {
-                text(turn.text)
-            }
-        }
-        val effectivePrompt = buildPromptWithDocumentText(userMessage, attachedDocument)
-        val promptContent = content {
-            if (attachedImage != null) {
-                image(resizeBitmapIfNeeded(attachedImage))
-            }
-            if (attachedDocument?.bytes != null && attachedDocument.textContent == null) {
-                inlineData(attachedDocument.bytes, attachedDocument.mimeType)
-            }
-            text(effectivePrompt)
-        }
-
-        var emittedAnyFromPrimary = false
-        try {
+        val replyText = try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
-                val chat = primaryModel.startChat(history = firebaseHistory)
-                chat.sendMessageStream(promptContent).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        emittedAnyFromPrimary = true
-                        onDelta(delta)
-                    }
-                }
+                callGeminiRestGenerateContent(
+                    apiKey = apiKey,
+                    history = history,
+                    userMessage = userMessage,
+                    attachedImage = attachedImage,
+                    attachedDocument = attachedDocument,
+                    systemInstructionText = systemInstructionText,
+                )
             }
-            return
-        } catch (e: TimeoutCancellationException) {
-            if (emittedAnyFromPrimary) throw e
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary Firebase model timed out; falling back to $FIREBASE_FALLBACK_MODEL", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (emittedAnyFromPrimary || !isTransientAiFailure(e)) {
-                throw e
-            }
-            Log.w(TAG, "Primary Firebase model hit transient failure; falling back to $FIREBASE_FALLBACK_MODEL", e)
+            val errorMsg = e.localizedMessage ?: e.message ?: e.toString()
+            Log.e(TAG, "Gemini REST call failed: $errorMsg", e)
+            throw IOException(errorMsg)
         }
 
-        withTimeout(FALLBACK_TIMEOUT_MS) {
-            val chat = fallbackModel.startChat(history = firebaseHistory)
-            chat.sendMessageStream(promptContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    onDelta(delta)
-                }
-            }
+        if (replyText.isNotBlank()) {
+            emit(replyText)
+        } else {
+            Log.e(TAG, "Gemini REST returned blank text despite HTTP 2xx response.")
+            throw IOException("Gemini returned an empty response (HTTP 200).")
         }
-    }
+    }.flowOn(Dispatchers.IO)
 
-    private fun callGeminiRestGenerateContent(
+    private suspend fun callGeminiRestGenerateContent(
         apiKey: String,
         history: List<ConversationTurn>,
         userMessage: String,
@@ -299,29 +206,27 @@ class MonoAiEngine(
             systemInstructionText = systemInstructionText,
         )
 
+        val exactUrl = "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_REST_MODEL:generateContent?key=$apiKey"
         val request = Request.Builder()
-            .url(GEMINI_REST_ENDPOINT)
-            .header("x-goog-api-key", apiKey)
+            .url(exactUrl)
             .header("Content-Type", "application/json; charset=utf-8")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        Log.d(TAG, "Sending POST to $GEMINI_REST_ENDPOINT (historyTurns=${history.size})")
+        Log.d(TAG, "Sending POST to exact endpoint (historyTurns=${history.size})")
         okHttpClient.newCall(request).execute().use { response ->
             val responseBody = response.body?.string().orEmpty()
             Log.d(TAG, "Gemini REST HTTP status=${response.code}, bodyLength=${responseBody.length}")
             if (!response.isSuccessful) {
                 val parsedMessage = parseGeminiErrorMessage(responseBody)
-                    ?: "Gemini API request failed (HTTP ${response.code})."
-                Log.e(
-                    TAG,
-                    "Gemini REST HTTP ${response.code} error: $parsedMessage | rawBody=${responseBody.take(500)}",
-                )
-                throw CustomApiHttpException(response.code, parsedMessage)
+                    ?: responseBody.take(300).ifBlank { "Gemini API request failed (HTTP ${response.code})." }
+                val detailedError = "HTTP ${response.code}: $parsedMessage"
+                Log.e(TAG, "Gemini REST error: $detailedError")
+                throw IOException(detailedError)
             }
             if (responseBody.isBlank()) {
                 Log.e(TAG, "Gemini REST HTTP ${response.code} returned an empty response body.")
-                throw IOException("Empty response body from Gemini API.")
+                throw IOException("HTTP ${response.code}: Empty response body from Gemini API.")
             }
             return extractTextFromGenerateContentResponse(responseBody)
         }

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
     <string name="recaptcha_site_key" translatable="false">6LcxuEouAAAAAMbhUSYMZTgz04VQ3JLrymizSGRP</string>
+    <string name="firestore_database_id" translatable="false">(default)</string>
+    <string name="default_web_client_id" translatable="false">708359934344-apps.googleusercontent.com</string>
 </resources>

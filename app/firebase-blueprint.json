@@ -1,0 +1,15 @@
+{
+  "entities": {
+    "ChatSession": {
+      "path": "users/{userId}/sessions/{sessionId}",
+      "schema": {
+        "id": "string",
+        "title": "string",
+        "preview": "string",
+        "updatedAtMillis": "number",
+        "isPinned": "boolean",
+        "isCustomTitle": "boolean"
+      }
+    }
+  }
+}

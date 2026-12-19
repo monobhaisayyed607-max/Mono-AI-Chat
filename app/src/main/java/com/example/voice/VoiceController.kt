@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -25,7 +27,7 @@ import java.util.UUID
 
 private const val TAG = "VoiceController"
 private const val COMPLETE_SILENCE_MS = 3000L
-private const val POSSIBLY_COMPLETE_SILENCE_MS = 2000L
+private const val POSSIBLY_COMPLETE_SILENCE_MS = 2500L
 
 class VoiceController(context: Context) {
 
@@ -37,6 +39,11 @@ class VoiceController(context: Context) {
     private var isTtsInitialized = false
     private var isTtsInitializing = false
     private var activeUtterances = 0
+    private var onTtsFinishedCallback: (() -> Unit)? = null
+
+    fun setOnTtsFinishedListener(listener: (() -> Unit)?) {
+        onTtsFinishedCallback = listener
+    }
     private val pendingSpeechQueue = ArrayDeque<PendingUtterance>()
 
     private data class PendingUtterance(
@@ -66,6 +73,41 @@ class VoiceController(context: Context) {
     private var lastRangePulseTimeMs = 0L
     private var isDecayLoopRunning = false
     private var isFallbackInFlight = false
+
+    private enum class HapticType {
+        START,
+        STOP,
+        TICK,
+    }
+
+    private var lastPulseHapticTimeMs = 0L
+
+    private fun performHaptic(type: HapticType) {
+        try {
+            val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val vibratorManager = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+                vibratorManager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    val effect = when (type) {
+                        HapticType.START -> VibrationEffect.createOneShot(35L, VibrationEffect.DEFAULT_AMPLITUDE)
+                        HapticType.STOP -> VibrationEffect.createOneShot(25L, 100)
+                        HapticType.TICK -> VibrationEffect.createOneShot(8L, 35)
+                    }
+                    vibrator.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(25L)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Haptic feedback error", e)
+        }
+    }
 
     private val speechDecayRunnable = object : Runnable {
         override fun run() {
@@ -161,6 +203,7 @@ class VoiceController(context: Context) {
                                 if (activeUtterances == 0) {
                                     _isSpeaking.value = false
                                     stopSpeechDecayLoop()
+                                    onTtsFinishedCallback?.invoke()
                                 }
                             }
                         }
@@ -244,40 +287,11 @@ class VoiceController(context: Context) {
         }
     }
 
-    fun buildSpeechRecognizerIntent(preferredLanguage: VoiceLanguage): Intent {
-        val primaryTag = when (preferredLanguage) {
-            VoiceLanguage.HINDI -> "hi-IN"
-            VoiceLanguage.HINGLISH, VoiceLanguage.ENGLISH -> "en-IN"
-        }
-        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, primaryTag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primaryTag)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
-            putExtra(
-                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                COMPLETE_SILENCE_MS,
-            )
-            putExtra(
-                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                POSSIBLY_COMPLETE_SILENCE_MS,
-            )
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Hindi, Hinglish, or English")
-            putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf("hi-IN", "en-IN"))
-        }
-    }
 
     fun startListening(
         preferredLanguage: VoiceLanguage,
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
-        onFallbackIntent: (Intent) -> Unit,
     ) {
         mainHandler.post {
             val hasRecordPermission = ContextCompat.checkSelfPermission(
@@ -294,14 +308,38 @@ class VoiceController(context: Context) {
             stopSpeakingInternal()
             onFinalTranscript = onResult
             onSpeechError = onError
-            onLaunchRecognizerFallback = onFallbackIntent
-            isFallbackInFlight = false
 
-            val recognizerIntent = buildSpeechRecognizerIntent(preferredLanguage)
+            val primaryTag = when (preferredLanguage) {
+                VoiceLanguage.HINDI -> "hi-IN"
+                VoiceLanguage.HINGLISH, VoiceLanguage.ENGLISH -> "en-IN"
+            }
+            val recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, primaryTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primaryTag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    COMPLETE_SILENCE_MS,
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    POSSIBLY_COMPLETE_SILENCE_MS,
+                )
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf("hi-IN", "en-IN"))
+            }
 
             if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                Log.w(TAG, "SpeechRecognizer service unavailable; launching ACTION_RECOGNIZE_SPEECH dialog fallback.")
-                launchFallbackDialog(recognizerIntent)
+                Log.w(TAG, "SpeechRecognizer service unavailable.")
+                _isListening.value = false
+                _isProcessingSpeech.value = false
+                onError("Speech recognition is unavailable on this device.")
                 return@post
             }
 
@@ -316,6 +354,7 @@ class VoiceController(context: Context) {
                         _isProcessingSpeech.value = false
                         _partialTranscript.value = ""
                         _rmsLevel.value = 0.15f
+                        performHaptic(HapticType.START)
                     }
 
                     override fun onBeginningOfSpeech() {
@@ -327,6 +366,13 @@ class VoiceController(context: Context) {
                     override fun onRmsChanged(rmsdB: Float) {
                         val normalized = ((rmsdB + 2f) / 14f).coerceIn(0.08f, 1f)
                         _rmsLevel.value = normalized
+                        if (normalized > 0.62f) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (now - lastPulseHapticTimeMs > 280L) {
+                                lastPulseHapticTimeMs = now
+                                performHaptic(HapticType.TICK)
+                            }
+                        }
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -341,9 +387,10 @@ class VoiceController(context: Context) {
                         _isListening.value = false
                         _isProcessingSpeech.value = false
                         _rmsLevel.value = 0f
+                        performHaptic(HapticType.STOP)
 
                         val bufferedPartial = _partialTranscript.value.trim()
-                        if (error == SpeechRecognizer.ERROR_NO_MATCH && bufferedPartial.isNotEmpty()) {
+                        if (bufferedPartial.isNotEmpty()) {
                             _partialTranscript.value = ""
                             onFinalTranscript?.invoke(bufferedPartial)
                             return
@@ -351,32 +398,19 @@ class VoiceController(context: Context) {
 
                         when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_AUDIO,
-                            SpeechRecognizer.ERROR_CLIENT -> {
-                                Log.w(TAG, "SpeechRecognizer error=$error; triggering ACTION_RECOGNIZE_SPEECH dialog fallback.")
-                                _partialTranscript.value = ""
-                                launchFallbackDialog(recognizerIntent)
-                            }
                             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                                // Automatically reset mic back to ready cleanly without flashing error banners
                                 _partialTranscript.value = ""
-                                onSpeechError?.invoke("No speech detected (timeout). Tap the mic when you're ready.")
                             }
                             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                                _partialTranscript.value = ""
                                 onSpeechError?.invoke("Microphone permission is required for voice input.")
                             }
                             SpeechRecognizer.ERROR_NETWORK,
                             SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                                _partialTranscript.value = ""
                                 onSpeechError?.invoke("Network error during voice recognition. Check your connection.")
-                            }
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                                _partialTranscript.value = ""
-                                launchFallbackDialog(recognizerIntent)
                             }
                             else -> {
                                 _partialTranscript.value = ""
-                                launchFallbackDialog(recognizerIntent)
                             }
                         }
                     }
@@ -385,6 +419,7 @@ class VoiceController(context: Context) {
                         _isListening.value = false
                         _isProcessingSpeech.value = false
                         _rmsLevel.value = 0f
+                        performHaptic(HapticType.STOP)
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val best = matches?.firstOrNull()?.trim()
                             ?.ifEmpty { _partialTranscript.value.trim() }
@@ -392,8 +427,6 @@ class VoiceController(context: Context) {
                         _partialTranscript.value = ""
                         if (best.isNotEmpty()) {
                             onFinalTranscript?.invoke(best)
-                        } else {
-                            launchFallbackDialog(recognizerIntent)
                         }
                     }
 
@@ -414,44 +447,14 @@ class VoiceController(context: Context) {
                 _isProcessingSpeech.value = false
                 recognizer.startListening(recognizerIntent)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to start SpeechRecognizer; triggering fallback dialog", e)
+                Log.e(TAG, "Failed to start SpeechRecognizer", e)
                 _isListening.value = false
                 _isProcessingSpeech.value = false
                 _rmsLevel.value = 0f
-                launchFallbackDialog(recognizerIntent)
+                performHaptic(HapticType.STOP)
+                onError("Failed to start voice recognition: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
-    }
-
-    private fun launchFallbackDialog(intent: Intent) {
-        if (isFallbackInFlight) return
-        isFallbackInFlight = true
-        _isListening.value = false
-        _isProcessingSpeech.value = false
-        _rmsLevel.value = 0f
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
-        }
-        onLaunchRecognizerFallback?.invoke(intent)
-    }
-
-    fun deliverFallbackTranscript(transcript: String) {
-        isFallbackInFlight = false
-        _isListening.value = false
-        _isProcessingSpeech.value = false
-        _partialTranscript.value = ""
-        val cleaned = transcript.trim()
-        if (cleaned.isNotEmpty()) {
-            onFinalTranscript?.invoke(cleaned)
-        }
-    }
-
-    fun cancelFallback() {
-        isFallbackInFlight = false
-        _isListening.value = false
-        _isProcessingSpeech.value = false
-        _partialTranscript.value = ""
     }
 
     fun stopListening() {
@@ -464,6 +467,7 @@ class VoiceController(context: Context) {
             _isListening.value = false
             _isProcessingSpeech.value = false
             _rmsLevel.value = 0f
+            performHaptic(HapticType.STOP)
         }
     }
 

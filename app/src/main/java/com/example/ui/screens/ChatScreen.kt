@@ -1279,6 +1279,69 @@ private fun MonoFloatingLiquidDock(
             }
         }
 
+        // Real-time animated audio waveform & liquid glass pulse banner
+        AnimatedVisibility(
+            visible = isListening || isSpeaking,
+            enter = fadeIn() + scaleIn(initialScale = 0.94f),
+            exit = fadeOut() + scaleOut(targetScale = 0.94f),
+        ) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(24.dp),
+                elevation = 12.dp,
+                isHighlighted = true,
+                customShadowColor = actionPrimary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(
+                                color = if (isListening) glass.orbSecondary else glass.orbCoral,
+                                shape = CircleShape,
+                            ),
+                    )
+                    Text(
+                        text = if (isListening) "Listening in Hinglish & Hindi…" else "Speaking response aloud…",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // Live interactive frequency waveform bars
+                    Canvas(modifier = Modifier.size(72.dp, 24.dp)) {
+                        val barCount = 7
+                        val barWidth = size.width / (barCount * 1.8f)
+                        val gap = (size.width - barCount * barWidth) / (barCount - 1)
+                        val activeEnergy = audioEnergy.coerceIn(0.15f, 1f)
+
+                        for (i in 0 until barCount) {
+                            val freqFactor = 0.3f + 0.7f * sin(wavePhase * 1.5f + i * 0.9f)
+                            val heightFrac = (0.25f + freqFactor * activeEnergy * 0.75f).coerceIn(0.15f, 0.98f)
+                            val h = size.height * heightFrac
+                            val left = i * (barWidth + gap)
+                            val top = (size.height - h) / 2f
+                            drawRoundRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(actionPrimary, actionSecondary),
+                                ),
+                                topLeft = Offset(left, top),
+                                size = Size(barWidth, h),
+                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // "Chat" / "Task" pill switcher above the floating input dock
         ChatTaskPillSwitcher(
             selectedMode = chatMode,

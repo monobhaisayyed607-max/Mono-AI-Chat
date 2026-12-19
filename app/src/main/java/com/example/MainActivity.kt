@@ -1,14 +1,12 @@
 package com.example
 
-import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -33,6 +31,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
 import com.example.ui.AssistantStatus
 import com.example.ui.MonoViewModel
+import com.example.ui.components.AssistantOverlay
 import com.example.ui.components.LiquidGlassNavigationDrawer
 import com.example.ui.screens.AboutAppScreen
 import com.example.ui.screens.CameraScreen
@@ -69,8 +68,11 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
 
+        val isAssistantLaunch = intent?.action == Intent.ACTION_ASSIST || intent?.getBooleanExtra("is_assistant_overlay", false) == true
+
         setContent {
             MonoAiApp(
+                isAssistantLaunch = isAssistantLaunch,
                 onThemeChanged = { isDark ->
                     val style = if (isDark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -89,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MonoAiApp(
+    isAssistantLaunch: Boolean = false,
     onThemeChanged: (Boolean) -> Unit,
     monoViewModel: MonoViewModel = viewModel(),
 ) {
@@ -98,22 +101,7 @@ fun MonoAiApp(
     val uiState by monoViewModel.uiState.collectAsStateWithLifecycle()
     val isDarkTheme = uiState.settings.isDarkTheme
     var drawerVisible by rememberSaveable { mutableStateOf(false) }
-
-    val voiceFallbackLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        monoViewModel.onVoiceFallbackResult(result.resultCode, result.data)
-    }
-
-    LaunchedEffect(uiState.voiceFallbackLaunch) {
-        val launch = uiState.voiceFallbackLaunch ?: return@LaunchedEffect
-        try {
-            voiceFallbackLauncher.launch(launch.intent)
-        } catch (_: ActivityNotFoundException) {
-            monoViewModel.consumeVoiceFallback()
-            monoViewModel.showBanner("Voice recognition service is unavailable on this device. Please type your message below.")
-        }
-    }
+    var assistantOverlayVisible by rememberSaveable { mutableStateOf(isAssistantLaunch) }
 
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
@@ -316,11 +304,15 @@ fun MonoAiApp(
                 composable(ROUTE_SETTINGS) {
                     SettingsScreen(
                         settings = uiState.settings,
+                        googleUser = uiState.googleUser,
+                        isAuthLoading = uiState.isAuthLoading,
                         onBack = { navController.popBackStack() },
                         onToggleDarkTheme = monoViewModel::updateDarkTheme,
                         onSelectLanguage = monoViewModel::updateVoiceLanguage,
                         onToggleAutoSpeak = monoViewModel::updateAutoSpeak,
                         onToggleMute = monoViewModel::toggleMute,
+                        onSignInWithGoogle = monoViewModel::signInWithGoogle,
+                        onSignOutGoogle = monoViewModel::signOutGoogle,
                         onOpenStorage = {
                             navController.navigate(ROUTE_STORAGE) {
                                 launchSingleTop = true
@@ -331,6 +323,8 @@ fun MonoAiApp(
                                 launchSingleTop = true
                             }
                         },
+                        onToggleGlowOnTouch = monoViewModel::updateGlowOnTouch,
+                        onSelectGlowIntensityMode = monoViewModel::updateGlowIntensityMode,
                     )
                 }
 
@@ -371,6 +365,21 @@ fun MonoAiApp(
                 onNewChat = {
                     monoViewModel.clearChat()
                     navigateBackToChat()
+                },
+            )
+
+            AssistantOverlay(
+                visible = assistantOverlayVisible,
+                uiState = uiState,
+                onStartVoiceInput = monoViewModel::startVoiceInput,
+                onStopVoiceInput = monoViewModel::stopVoiceInput,
+                onStopSpeaking = monoViewModel::stopSpeaking,
+                onExpandToChat = {
+                    assistantOverlayVisible = false
+                    navigateBackToChat()
+                },
+                onDismiss = {
+                    assistantOverlayVisible = false
                 },
             )
         }

@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.speech.RecognizerIntent
@@ -9,7 +10,9 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AttachedDocument
+import com.example.ai.CloudSyncRepository
 import com.example.ai.ConversationTurn
+import com.example.ai.GoogleUserAccount
 import com.example.ai.MonoAiEngine
 import com.example.data.BrandStyle
 import com.example.data.ChatHistoryRepository
@@ -24,6 +27,7 @@ import com.example.data.ScheduledTaskItem
 import com.example.data.SettingsRepository
 import com.example.data.VideoTemplateItem
 import com.example.data.VoiceLanguage
+import com.example.data.GlowIntensityMode
 import com.example.voice.VoiceController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,11 +82,6 @@ data class WorkspaceData(
     val selectedVideoTemplate: VideoTemplateItem? = null,
 )
 
-data class VoiceFallbackLaunch(
-    val id: Long = System.nanoTime(),
-    val intent: Intent,
-)
-
 data class MonoUiState(
     val messages: List<ChatMessage> = emptyList(),
     val assistantStatus: AssistantStatus = AssistantStatus.IDLE,
@@ -93,7 +92,8 @@ data class MonoUiState(
     val bannerMessage: String? = null,
     val pendingPhoto: Bitmap? = null,
     val workspace: WorkspaceData = WorkspaceData(),
-    val voiceFallbackLaunch: VoiceFallbackLaunch? = null,
+    val googleUser: GoogleUserAccount? = null,
+    val isAuthLoading: Boolean = false,
 )
 
 class MonoViewModel(application: Application) : AndroidViewModel(application) {
@@ -102,12 +102,14 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
     private val chatHistoryRepository = ChatHistoryRepository(application)
     private val aiEngine = MonoAiEngine(application)
     private val voiceController = VoiceController(application)
+    private val cloudSyncRepository = CloudSyncRepository(application)
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     private val _isThinking = MutableStateFlow(false)
     private val _bannerMessage = MutableStateFlow<String?>(null)
     private val _pendingPhoto = MutableStateFlow<Bitmap?>(null)
-    private val _voiceFallbackLaunch = MutableStateFlow<VoiceFallbackLaunch?>(null)
+    private val _googleUser = MutableStateFlow(cloudSyncRepository.getCurrentUserAccount())
+    private val _isAuthLoading = MutableStateFlow(false)
     private val _workspace = MutableStateFlow(
         WorkspaceData(
             selectedVideoTemplate = DefaultWorkspaceCatalog.initialVideoTemplates().firstOrNull(),
@@ -125,7 +127,19 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
     private var suppressSpeechForCurrentTurn = false
     private val docDateFormatter = SimpleDateFormat("dd MMM • hh:mm a", Locale.getDefault())
 
+    private var isLiveVoiceConversation = false
+
     init {
+        voiceController.setOnTtsFinishedListener {
+            if (isLiveVoiceConversation) {
+                viewModelScope.launch {
+                    delay(450L)
+                    if (isLiveVoiceConversation && uiState.value.assistantStatus == AssistantStatus.IDLE) {
+                        startVoiceInput()
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             val loaded = chatHistoryRepository.load()
             if (loaded.sessions.isNotEmpty() && _workspace.value.sessions.isEmpty()) {
@@ -149,7 +163,8 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
         _bannerMessage,
         _pendingPhoto,
         _workspace,
-        _voiceFallbackLaunch,
+        _googleUser,
+        _isAuthLoading,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val messages = values[0] as List<ChatMessage>
@@ -164,7 +179,8 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
         val banner = values[9] as String?
         val pendingPhoto = values[10] as Bitmap?
         val workspace = values[11] as WorkspaceData
-        val voiceFallback = values[12] as VoiceFallbackLaunch?
+        val googleUser = values[12] as GoogleUserAccount?
+        val isAuthLoading = values[13] as Boolean
 
         val status = when {
             isListening -> AssistantStatus.LISTENING
@@ -192,13 +208,37 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
             bannerMessage = banner,
             pendingPhoto = pendingPhoto,
             workspace = workspace,
-            voiceFallbackLaunch = voiceFallback,
+            googleUser = googleUser,
+            isAuthLoading = isAuthLoading,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = MonoUiState(),
     )
+
+    fun signInWithGoogle(context: Context) {
+        viewModelScope.launch {
+            _isAuthLoading.value = true
+            _bannerMessage.value = null
+            val result = cloudSyncRepository.signInWithGoogle(context)
+            _isAuthLoading.value = false
+            if (result.isSuccess) {
+                _googleUser.value = cloudSyncRepository.getCurrentUserAccount()
+                _bannerMessage.value = "Successfully signed in with Google!"
+            } else {
+                _bannerMessage.value = "Sign-In failed: ${result.exceptionOrNull()?.localizedMessage}"
+            }
+        }
+    }
+
+    fun signOutGoogle() {
+        viewModelScope.launch {
+            cloudSyncRepository.signOut()
+            _googleUser.value = null
+            _bannerMessage.value = "Signed out successfully."
+        }
+    }
 
     fun setPendingPhoto(bitmap: Bitmap?) {
         _pendingPhoto.value = bitmap
@@ -679,6 +719,7 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startVoiceInput() {
+        isLiveVoiceConversation = true
         _bannerMessage.value = null
         val language = settingsFlow.value.voiceLanguage
         voiceController.startListening(
@@ -688,9 +729,6 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
             },
             onError = { errorMsg ->
                 _bannerMessage.value = errorMsg
-            },
-            onFallbackIntent = { intent ->
-                _voiceFallbackLaunch.value = VoiceFallbackLaunch(intent = intent)
             },
         )
     }
@@ -704,30 +742,11 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
             onError = { errorMsg ->
                 _bannerMessage.value = errorMsg
             },
-            onFallbackIntent = { intent ->
-                _voiceFallbackLaunch.value = VoiceFallbackLaunch(intent = intent)
-            },
         )
     }
 
-    fun consumeVoiceFallback() {
-        _voiceFallbackLaunch.value = null
-    }
-
-    fun onVoiceFallbackResult(resultCode: Int, data: Intent?) {
-        _voiceFallbackLaunch.value = null
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            val matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val best = matches?.firstOrNull()?.trim().orEmpty()
-            if (best.isNotEmpty()) {
-                voiceController.deliverFallbackTranscript(best)
-                return
-            }
-        }
-        voiceController.cancelFallback()
-    }
-
     fun enableHandsFreeVoiceMode() {
+        isLiveVoiceConversation = true
         viewModelScope.launch {
             if (settingsFlow.value.isMuted) {
                 settingsRepository.updateMuted(false)
@@ -740,10 +759,12 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopVoiceInput() {
+        isLiveVoiceConversation = false
         voiceController.stopListening()
     }
 
     fun stopSpeaking() {
+        isLiveVoiceConversation = false
         suppressSpeechForCurrentTurn = true
         voiceController.stopSpeaking()
     }
@@ -817,6 +838,18 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
     fun updateFavoriteChat(favorite: Boolean) {
         viewModelScope.launch {
             settingsRepository.updateFavoriteChat(favorite)
+        }
+    }
+
+    fun updateGlowOnTouch(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateGlowOnTouch(enabled)
+        }
+    }
+
+    fun updateGlowIntensityMode(mode: GlowIntensityMode) {
+        viewModelScope.launch {
+            settingsRepository.updateGlowIntensityMode(mode)
         }
     }
 

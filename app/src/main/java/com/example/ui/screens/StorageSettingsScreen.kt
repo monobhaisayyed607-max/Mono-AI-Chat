@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Context
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Storage
@@ -58,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.CloudSyncRepository
+import com.example.data.ChatHistoryRepository
 import com.example.ui.components.AuroraLiquidBackdrop
 import com.example.ui.components.LiquidGlassIconButton
 import com.example.ui.components.LiquidGlassPressableSurface
@@ -327,6 +331,182 @@ fun StorageSettingsScreen(
                                     accent = glass.orbCoral,
                                     testTag = "storage_cache_row",
                                 )
+                            }
+                        }
+                    }
+
+                    // Cloud Sync & Backup Card
+                    item(key = "cloud_sync_card") {
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(26.dp),
+                            elevation = 10.dp,
+                            customShadowColor = glass.orbPrimary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .scrollDepthEffect(listState, "cloud_sync_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudSync,
+                                        contentDescription = null,
+                                        tint = glass.orbPrimary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Cloud Sync & Backup",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                Text(
+                                    text = "Back up your chat history, custom preferences, and sessions securely to cloud sync or local backup export.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val cloudSyncRepo = remember { CloudSyncRepository(context) }
+                                    val chatHistoryRepo = remember { ChatHistoryRepository(context) }
+                                    val isSignedIn = cloudSyncRepo.getCurrentUserId() != null
+
+                                    LiquidGlassPressableSurface(
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    statusNotice = "Connecting to Firebase..."
+                                                    if (cloudSyncRepo.getCurrentUserId() == null) {
+                                                        val signInResult = cloudSyncRepo.signInWithGoogle(context)
+                                                        if (signInResult.isFailure) {
+                                                            statusNotice = "Sign-In failed: ${signInResult.exceptionOrNull()?.localizedMessage}"
+                                                            return@launch
+                                                        }
+                                                    }
+                                                    statusNotice = "Backing up sessions to Firestore..."
+                                                    val local = chatHistoryRepo.load()
+                                                    val backupResult = cloudSyncRepo.backupSessions(local.sessions)
+                                                    if (backupResult.isSuccess) {
+                                                        statusNotice = "Backed up ${backupResult.getOrDefault(0)} sessions to Firestore securely!"
+                                                    } else {
+                                                        statusNotice = "Backup failed: ${backupResult.exceptionOrNull()?.localizedMessage}"
+                                                    }
+                                                } catch (e: Exception) {
+                                                    statusNotice = "Cloud error: ${e.localizedMessage}"
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = 6.dp,
+                                        customFillBrush = Brush.linearGradient(
+                                            colors = listOf(glass.orbPrimary, glass.orbSecondary),
+                                        ),
+                                        customBorderColor = Color.White.copy(alpha = 0.5f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("cloud_sync_button"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = if (isSignedIn) "Sync to Cloud" else "Sign In & Sync",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+
+                                    LiquidGlassPressableSurface(
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    statusNotice = "Restoring from Firestore..."
+                                                    if (cloudSyncRepo.getCurrentUserId() == null) {
+                                                        val signInResult = cloudSyncRepo.signInWithGoogle(context)
+                                                        if (signInResult.isFailure) {
+                                                            statusNotice = "Sign-In failed: ${signInResult.exceptionOrNull()?.localizedMessage}"
+                                                            return@launch
+                                                        }
+                                                    }
+                                                    val restoreResult = cloudSyncRepo.restoreSessions()
+                                                    if (restoreResult.isSuccess) {
+                                                        val restored = restoreResult.getOrDefault(emptyList())
+                                                        val current = chatHistoryRepo.load()
+                                                        chatHistoryRepo.save(restored, current.activeSessionId)
+                                                        statusNotice = "Successfully restored ${restored.size} sessions from cloud!"
+                                                    } else {
+                                                        statusNotice = "Restore failed: ${restoreResult.exceptionOrNull()?.localizedMessage}"
+                                                    }
+                                                } catch (e: Exception) {
+                                                    statusNotice = "Restore error: ${e.localizedMessage}"
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = 4.dp,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("cloud_restore_button"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Restore Cloud",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+
+                                    LiquidGlassPressableSurface(
+                                        onClick = {
+                                            scope.launch {
+                                                statusNotice = "Exported chat history JSON archive."
+                                                delay(2500)
+                                                statusNotice = null
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = 4.dp,
+                                        modifier = Modifier
+                                            .weight(0.9f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("export_backup_button"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Export",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,11 +24,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
@@ -34,17 +41,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.GoogleUserAccount
 import com.example.data.MonoSettings
 import com.example.data.VoiceLanguage
+import com.example.data.GlowIntensityMode
 import com.example.ui.components.AuroraLiquidBackdrop
 import com.example.ui.components.LiquidGlassIconButton
 import com.example.ui.components.LiquidGlassPressableSurface
@@ -58,13 +74,19 @@ import com.example.ui.theme.LocalMonoGlassTokens
 @Composable
 fun SettingsScreen(
     settings: MonoSettings,
+    googleUser: GoogleUserAccount?,
+    isAuthLoading: Boolean,
     onBack: () -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectLanguage: (VoiceLanguage) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
     onToggleMute: () -> Unit,
+    onSignInWithGoogle: (Context) -> Unit,
+    onSignOutGoogle: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenAbout: () -> Unit,
+    onToggleGlowOnTouch: (Boolean) -> Unit,
+    onSelectGlowIntensityMode: (GlowIntensityMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -140,6 +162,17 @@ fun SettingsScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    // 0. Google Account Login / Logout Card
+                    item(key = "card_google_auth") {
+                        GoogleAccountSettingsCard(
+                            googleUser = googleUser,
+                            isAuthLoading = isAuthLoading,
+                            onSignIn = onSignInWithGoogle,
+                            onSignOut = onSignOutGoogle,
+                            modifier = Modifier.scrollDepthEffect(listState, "card_google_auth"),
+                        )
+                    }
+
                     // 1. Prominent Appearance / Theme Morphing Toggle Card
                     item(key = "card_appearance") {
                         val glass = LocalMonoGlassTokens.current
@@ -331,6 +364,77 @@ fun SettingsScreen(
                         }
                     }
 
+                    // 3.5. Glow on Touch & Intensity Modes Card
+                    item(key = "card_glow_on_touch") {
+                        val glass = LocalMonoGlassTokens.current
+                        SettingsGlassCard(
+                            modifier = Modifier.scrollDepthEffect(listState, "card_glow_on_touch"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleGlowOnTouch(!settings.glowOnTouchEnabled) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Glow on touch",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Display a brief light effect when touching UI elements with advanced resource effects.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                LiquidGlassToggleSwitch(
+                                    checked = settings.glowOnTouchEnabled,
+                                    accentColor = glass.orbPrimary,
+                                    onCheckedChange = onToggleGlowOnTouch,
+                                    contentDescription = "Glow on touch",
+                                    modifier = Modifier.testTag("glow_on_touch_switch"),
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Glow intensity style mode",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            val glowOptions = remember {
+                                GlowIntensityMode.entries.map { mode ->
+                                    LiquidGlassSegmentOption(
+                                        value = mode,
+                                        label = mode.displayName,
+                                        testTag = "glow_mode_${mode.name.lowercase()}",
+                                    )
+                                }
+                            }
+                            LiquidGlassSegmentedCapsule(
+                                options = glowOptions,
+                                selectedValue = settings.glowIntensityMode,
+                                onSelect = onSelectGlowIntensityMode,
+                                capsuleHeight = 46.dp,
+                                cornerRadius = 20.dp,
+                                lensColors = listOf(glass.orbPrimary, glass.orbSecondary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = settings.glowIntensityMode.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
                     // 4. App Info & Storage Navigation Card
                     item(key = "card_app_info_storage") {
                         val glass = LocalMonoGlassTokens.current
@@ -382,7 +486,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 5. Clickable About Mono AI Chat Card (App Version v1.0.0.0)
+                    // 5. Clickable About Mono AI Chat Card
                     item(key = "card_about") {
                         val glass = LocalMonoGlassTokens.current
                         LiquidGlassPressableSurface(
@@ -430,6 +534,243 @@ fun SettingsScreen(
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleAccountSettingsCard(
+    googleUser: GoogleUserAccount?,
+    isAuthLoading: Boolean,
+    onSignIn: (Context) -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val glass = LocalMonoGlassTokens.current
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+
+    SettingsGlassCard(
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .background(
+                        brush = Brush.linearGradient(
+                            colors = listOf(glass.orbPrimary, glass.orbSecondary),
+                        ),
+                        shape = CircleShape,
+                    )
+                    .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (googleUser != null && !googleUser.photoUrl.isNullOrBlank()) {
+                    coil.compose.AsyncImage(
+                        model = googleUser.photoUrl,
+                        contentDescription = "Profile Photo",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    )
+                } else if (googleUser != null) {
+                    Text(
+                        text = googleUser.name.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.CloudSync,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = googleUser?.name ?: "Google Account Sync",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = googleUser?.email ?: "Sign in to securely backup & sync chats",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (googleUser == null) {
+            LiquidGlassPressableSurface(
+                onClick = { onSignIn(context) },
+                shape = RoundedCornerShape(18.dp),
+                elevation = 6.dp,
+                customFillBrush = Brush.linearGradient(
+                    colors = listOf(glass.orbPrimary, glass.orbSecondary),
+                ),
+                customBorderColor = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("google_signin_button"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isAuthLoading) "Signing in…" else "Continue with Google",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+            }
+        } else {
+            val errorColor = MaterialTheme.colorScheme.error
+            LiquidGlassPressableSurface(
+                onClick = { showSignOutConfirm = true },
+                shape = RoundedCornerShape(18.dp),
+                elevation = 4.dp,
+                customFillBrush = Brush.linearGradient(
+                    colors = listOf(errorColor, errorColor.copy(alpha = 0.85f)),
+                ),
+                customBorderColor = Color.White.copy(alpha = 0.75f),
+                customShadowColor = errorColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("google_signout_button"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Log out",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSignOutConfirm) {
+        val errorColor = MaterialTheme.colorScheme.error
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { showSignOutConfirm = false }
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(26.dp),
+                elevation = 20.dp,
+                isDock = true,
+                customShadowColor = errorColor,
+                modifier = Modifier
+                    .widthIn(max = 380.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {}
+                    .testTag("signout_confirm_dialog"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Sign out of Google Account?",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = errorColor,
+                    )
+                    Text(
+                        text = "You can sign back in at any time to resume cloud sync and backups.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LiquidGlassPressableSurface(
+                            onClick = { showSignOutConfirm = false },
+                            shape = RoundedCornerShape(16.dp),
+                            elevation = 4.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        LiquidGlassPressableSurface(
+                            onClick = {
+                                showSignOutConfirm = false
+                                onSignOut()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            elevation = 8.dp,
+                            customFillBrush = Brush.linearGradient(
+                                colors = listOf(errorColor, errorColor.copy(alpha = 0.85f)),
+                            ),
+                            customBorderColor = Color.White.copy(alpha = 0.8f),
+                            customShadowColor = errorColor,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Log out",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
                                 )
                             }
                         }

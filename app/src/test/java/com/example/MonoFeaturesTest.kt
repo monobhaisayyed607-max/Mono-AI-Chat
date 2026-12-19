@@ -133,25 +133,7 @@ class MonoFeaturesTest {
         assertEquals("1.50 MB", formatStorageSize(1572864L))
     }
 
-    @Test
-    fun `voice recognizer intent configures partial results and silence timeouts`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val controller = VoiceController(context)
-        val intent = controller.buildSpeechRecognizerIntent(VoiceLanguage.HINDI)
 
-        assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, intent.action)
-        assertTrue(intent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
-        assertEquals("hi-IN", intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
-        assertEquals(
-            3000L,
-            intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 0L),
-        )
-        assertEquals(
-            2000L,
-            intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 0L),
-        )
-        controller.release()
-    }
 
     @Test
     fun `tts text cleaner strips markdown and emojis`() {

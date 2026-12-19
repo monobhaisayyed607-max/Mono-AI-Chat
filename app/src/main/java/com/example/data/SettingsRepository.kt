@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -44,6 +45,24 @@ enum class VoiceLanguage(
     ),
 }
 
+enum class GlowIntensityMode(
+    val displayName: String,
+    val subtitle: String,
+) {
+    REALISTIC(
+        displayName = "Realistic",
+        subtitle = "High brightness & sharp specular refraction",
+    ),
+    NATURAL(
+        displayName = "Natural",
+        subtitle = "Balanced glow & smooth glass diffusion",
+    ),
+    SOFT(
+        displayName = "Soft",
+        subtitle = "Subtle ambient highlight & gentle touch feedback",
+    ),
+}
+
 data class MonoSettings(
     val customApiKey: String = "",
     val voiceLanguage: VoiceLanguage = VoiceLanguage.HINGLISH,
@@ -54,6 +73,8 @@ data class MonoSettings(
     val restrictedChatEnabled: Boolean = false,
     val translateMessagesEnabled: Boolean = false,
     val isFavoriteChat: Boolean = false,
+    val glowOnTouchEnabled: Boolean = true,
+    val glowIntensityMode: GlowIntensityMode = GlowIntensityMode.NATURAL,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -68,12 +89,17 @@ class SettingsRepository(private val context: Context) {
         val RESTRICTED_CHAT_ENABLED = booleanPreferencesKey("restricted_chat_enabled")
         val TRANSLATE_MESSAGES_ENABLED = booleanPreferencesKey("translate_messages_enabled")
         val IS_FAVORITE_CHAT = booleanPreferencesKey("is_favorite_chat")
+        val GLOW_ON_TOUCH_ENABLED = booleanPreferencesKey("glow_on_touch_enabled")
+        val GLOW_INTENSITY_MODE = stringPreferencesKey("glow_intensity_mode")
     }
 
     val settingsFlow: Flow<MonoSettings> = context.monoSettingsDataStore.data.map { prefs ->
         val langName = prefs[Keys.VOICE_LANGUAGE] ?: VoiceLanguage.HINGLISH.name
         val language = VoiceLanguage.entries.firstOrNull { it.name == langName }
             ?: VoiceLanguage.HINGLISH
+        val glowModeName = prefs[Keys.GLOW_INTENSITY_MODE] ?: GlowIntensityMode.NATURAL.name
+        val glowMode = GlowIntensityMode.entries.firstOrNull { it.name == glowModeName }
+            ?: GlowIntensityMode.NATURAL
         MonoSettings(
             customApiKey = prefs[Keys.CUSTOM_API_KEY].orEmpty(),
             voiceLanguage = language,
@@ -84,6 +110,8 @@ class SettingsRepository(private val context: Context) {
             restrictedChatEnabled = prefs[Keys.RESTRICTED_CHAT_ENABLED] ?: false,
             translateMessagesEnabled = prefs[Keys.TRANSLATE_MESSAGES_ENABLED] ?: false,
             isFavoriteChat = prefs[Keys.IS_FAVORITE_CHAT] ?: false,
+            glowOnTouchEnabled = prefs[Keys.GLOW_ON_TOUCH_ENABLED] ?: true,
+            glowIntensityMode = glowMode,
         )
     }
 
@@ -138,6 +166,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateFavoriteChat(favorite: Boolean) {
         context.monoSettingsDataStore.edit { prefs ->
             prefs[Keys.IS_FAVORITE_CHAT] = favorite
+        }
+    }
+
+    suspend fun updateGlowOnTouch(enabled: Boolean) {
+        context.monoSettingsDataStore.edit { prefs ->
+            prefs[Keys.GLOW_ON_TOUCH_ENABLED] = enabled
+        }
+    }
+
+    suspend fun updateGlowIntensityMode(mode: GlowIntensityMode) {
+        context.monoSettingsDataStore.edit { prefs ->
+            prefs[Keys.GLOW_INTENSITY_MODE] = mode.name
         }
     }
 
