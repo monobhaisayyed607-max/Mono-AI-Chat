@@ -326,6 +326,8 @@ fun MonoOrbVisualizer(
                 @Suppress("UNUSED_VARIABLE")
                 val tick = frameTick
 
+                if (size.minDimension <= 0f) return@Canvas
+
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val baseRadius = size.minDimension * 0.27f
                 val activeRadius = when (status) {

@@ -88,6 +88,7 @@ fun AuroraLiquidBackdrop(
             val w = size.width
             val h = size.height
             val minDim = size.minDimension
+            if (minDim <= 0f) return@Canvas
             val alphaScale = if (glass.isDark) 0.28f else 0.40f
 
             // 1. Sky blue aurora refraction field (top-left drift)
@@ -243,6 +244,10 @@ fun LiquidGlassSurface(
             .background(fillBrush)
             .border(width = 1.dp, color = borderColor, shape = shape)
             .drawWithContent {
+                if (size.minDimension <= 0f) {
+                    drawContent()
+                    return@drawWithContent
+                }
                 val outline = shape.createOutline(size, layoutDirection, this)
 
                 // 1. Diagonal 3D crystal lens sheen + internal radial refraction highlight
@@ -266,7 +271,7 @@ fun LiquidGlassSurface(
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.22f, size.height * 0.14f),
-                        radius = size.maxDimension * 0.88f,
+                        radius = (size.maxDimension * 0.88f).coerceAtLeast(1f),
                     ),
                 )
 

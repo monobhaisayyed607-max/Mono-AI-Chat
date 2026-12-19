@@ -29,14 +29,23 @@ class CloudSyncRepository(context: Context) {
     } catch (_: Exception) {
         "(default)"
     }
-    private val firestore = FirebaseFirestore.getInstance(databaseId)
+    private val firestoreOrNull: FirebaseFirestore? by lazy {
+        if (!isFirebaseInitialized(appContext)) return@lazy null
+        runCatching { FirebaseFirestore.getInstance(databaseId) }.getOrNull()
+    }
+
+    private fun requireFirestore(): FirebaseFirestore {
+        return firestoreOrNull ?: throw IllegalStateException("Cloud sync is unavailable right now.")
+    }
 
     fun getCurrentUserId(): String? {
-        return Firebase.auth.currentUser?.uid
+        if (!isFirebaseInitialized(appContext)) return null
+        return runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
     }
 
     fun getCurrentUserAccount(): GoogleUserAccount? {
-        val user = Firebase.auth.currentUser ?: return null
+        if (!isFirebaseInitialized(appContext)) return null
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return null
         return GoogleUserAccount(
             name = user.displayName?.takeIf { it.isNotBlank() } ?: user.email?.substringBefore('@') ?: "Google User",
             email = user.email.orEmpty(),
@@ -73,6 +82,7 @@ class CloudSyncRepository(context: Context) {
 
     suspend fun backupSessions(sessions: List<ChatSession>): Result<Int> = runCatching {
         val uid = getCurrentUserId() ?: throw IllegalStateException("Please sign in with Google first to back up chats.")
+        val firestore = requireFirestore()
         val batch = firestore.batch()
         val sessionsRef = firestore.collection("users").document(uid).collection("sessions")
 
@@ -95,6 +105,7 @@ class CloudSyncRepository(context: Context) {
 
     suspend fun restoreSessions(): Result<List<ChatSession>> = runCatching {
         val uid = getCurrentUserId() ?: throw IllegalStateException("Please sign in with Google first to restore chats.")
+        val firestore = requireFirestore()
         val snapshot = firestore.collection("users").document(uid).collection("sessions")
             .get()
             .await()
@@ -124,9 +135,10 @@ class CloudSyncRepository(context: Context) {
     }
 
     fun signOut() {
+        if (!isFirebaseInitialized(appContext)) return
         try {
             Firebase.auth.signOut()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 

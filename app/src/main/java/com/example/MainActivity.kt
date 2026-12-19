@@ -58,14 +58,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Initialize Firebase App Check asynchronously on background thread to prevent main thread blocking
-        Thread {
-            try {
-                configureAppCheck(applicationContext, intent)
-            } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "AppCheck background init error", e)
-            }
-        }.start()
+        try {
+            configureAppCheck(applicationContext, intent)
+        } catch (t: Throwable) {
+            android.util.Log.e("MainActivity", "AppCheck init skipped safely", t)
+        }
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
