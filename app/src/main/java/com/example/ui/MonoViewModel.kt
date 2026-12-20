@@ -28,6 +28,10 @@ import com.example.data.SettingsRepository
 import com.example.data.VideoTemplateItem
 import com.example.data.VoiceLanguage
 import com.example.data.GlowIntensityMode
+import com.example.data.QuickChipItem
+import com.example.data.ScheduledTasksRepository
+import com.example.data.formatScheduleLabel
+import com.example.tasks.TaskReminderScheduler
 import com.example.voice.VoiceController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +104,7 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepository = SettingsRepository(application)
     private val chatHistoryRepository = ChatHistoryRepository(application)
+    private val scheduledTasksRepository = ScheduledTasksRepository(application)
     private val aiEngine = MonoAiEngine(application)
     private val voiceController = VoiceController(application)
     private val cloudSyncRepository = CloudSyncRepository(application)
@@ -147,6 +152,13 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(sessions = loaded.sessions)
                 }
             }
+        }
+        viewModelScope.launch {
+            val loadedTasks = scheduledTasksRepository.loadOrDefault()
+            _workspace.update { state ->
+                state.copy(scheduledTasks = loadedTasks)
+            }
+            TaskReminderScheduler.syncAll(getApplication(), loadedTasks)
         }
     }
 
@@ -290,12 +302,137 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
             isStreaming = true,
         )
 
+        val parsedReminder = MonoAiEngine.parseReminderIntent(text)
+        val reminderContextNote = if (parsedReminder != null) {
+            val autoTask = ScheduledTaskItem(
+                title = parsedReminder.title,
+                description = parsedReminder.description,
+                scheduleLabel = parsedReminder.humanScheduleLabel,
+                promptTemplate = parsedReminder.title,
+                isEnabled = true,
+                hour = parsedReminder.hour,
+                minute = parsedReminder.minute,
+                repeatDaily = parsedReminder.repeatDaily,
+                isCustom = true,
+                triggerAtMillis = parsedReminder.triggerAtMillis,
+            )
+            _workspace.update {
+                it.copy(scheduledTasks = listOf(autoTask) + it.scheduledTasks)
+            }
+            TaskReminderScheduler.scheduleTask(getApplication(), autoTask)
+            persistScheduledTasks()
+            _bannerMessage.value = "Reminder set: ${autoTask.title} (${autoTask.scheduleLabel})"
+            "- Reminder Auto-Scheduled ON DEVICE: \"${autoTask.title}\" at ${autoTask.scheduleLabel} (${if (autoTask.repeatDaily) "repeating daily" else "one-time notification"}). Warmly confirm to the user that this Android notification reminder is now saved and active in Scheduled Tasks."
+        } else {
+            ""
+        }
+
         _messages.update { it + userMessage + placeholderAiMessage }
         syncActiveSessionWithCurrentMessages()
-        _isThinking.value = true
+        streamIntoAssistantMessage(
+            assistantMsgId = assistantMsgId,
+            historySnapshot = historySnapshot,
+            promptText = text,
+            attachedImage = attachedImage,
+            attachedDocument = attachedDocument,
+            extraContextNote = reminderContextNote,
+        )
+    }
 
+    fun regenerateAssistantMessage(messageId: String) {
+        val currentList = _messages.value
+        val aiIndex = currentList.indexOfFirst { it.id == messageId && !it.isUser }
+        if (aiIndex <= 0) return
+
+        val precedingUserIndex = (aiIndex - 1 downTo 0).firstOrNull { currentList[it].isUser } ?: return
+        val userMsg = currentList[precedingUserIndex]
+
+        voiceController.stopListening()
+        voiceController.stopSpeaking()
+        activeGenerationJob?.cancel()
+        suppressSpeechForCurrentTurn = false
+        _bannerMessage.value = null
+
+        val historySnapshot = currentList.take(precedingUserIndex)
+            .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+            .map { ConversationTurn(isUser = it.isUser, text = it.text) }
+
+        val newAssistantMsgId = UUID.randomUUID().toString()
+        val placeholderAiMessage = ChatMessage(
+            id = newAssistantMsgId,
+            isUser = false,
+            text = "",
+            isStreaming = true,
+        )
+
+        _messages.value = currentList.take(precedingUserIndex + 1) + placeholderAiMessage
+        syncActiveSessionWithCurrentMessages()
+        streamIntoAssistantMessage(
+            assistantMsgId = newAssistantMsgId,
+            historySnapshot = historySnapshot,
+            promptText = userMsg.text,
+            attachedImage = userMsg.attachedImage,
+            attachedDocument = null,
+        )
+    }
+
+    fun editAndResendUserMessage(messageId: String, newRawText: String) {
+        val cleanText = newRawText.trim()
+        if (cleanText.isEmpty()) return
+
+        val currentList = _messages.value
+        val userIndex = currentList.indexOfFirst { it.id == messageId && it.isUser }
+        if (userIndex == -1) return
+
+        val originalUserMsg = currentList[userIndex]
+
+        voiceController.stopListening()
+        voiceController.stopSpeaking()
+        activeGenerationJob?.cancel()
+        suppressSpeechForCurrentTurn = false
+        _bannerMessage.value = null
+
+        val historySnapshot = currentList.take(userIndex)
+            .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+            .map { ConversationTurn(isUser = it.isUser, text = it.text) }
+
+        val updatedUserMsg = originalUserMsg.copy(
+            text = cleanText,
+            timestampMillis = System.currentTimeMillis(),
+        )
+        val newAssistantMsgId = UUID.randomUUID().toString()
+        val placeholderAiMessage = ChatMessage(
+            id = newAssistantMsgId,
+            isUser = false,
+            text = "",
+            isStreaming = true,
+        )
+
+        _messages.value = currentList.take(userIndex) + updatedUserMsg + placeholderAiMessage
+        syncActiveSessionWithCurrentMessages()
+        streamIntoAssistantMessage(
+            assistantMsgId = newAssistantMsgId,
+            historySnapshot = historySnapshot,
+            promptText = cleanText,
+            attachedImage = originalUserMsg.attachedImage,
+            attachedDocument = null,
+        )
+    }
+
+    private fun streamIntoAssistantMessage(
+        assistantMsgId: String,
+        historySnapshot: List<ConversationTurn>,
+        promptText: String,
+        attachedImage: Bitmap?,
+        attachedDocument: AttachedDocument?,
+        extraContextNote: String = "",
+    ) {
+        _isThinking.value = true
         val currentSettings = settingsFlow.value
-        val extraInstructions = buildActiveContextInstructions()
+        val baseInstructions = buildActiveContextInstructions()
+        val extraInstructions = listOf(baseInstructions, extraContextNote)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
 
         activeGenerationJob = viewModelScope.launch {
             val fullTextBuilder = StringBuilder()
@@ -304,7 +441,7 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 aiEngine.streamReply(
                     history = historySnapshot,
-                    userMessage = text,
+                    userMessage = promptText,
                     preferredLanguage = currentSettings.voiceLanguage,
                     customApiKey = currentSettings.customApiKey,
                     attachedImage = attachedImage,
@@ -625,28 +762,104 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
 
     // Scheduled Tasks actions
     fun toggleScheduledTask(taskId: String) {
+        var updatedTask: ScheduledTaskItem? = null
         _workspace.update { state ->
             state.copy(
                 scheduledTasks = state.scheduledTasks.map { task ->
-                    if (task.id == taskId) task.copy(isEnabled = !task.isEnabled) else task
+                    if (task.id == taskId) {
+                        task.copy(isEnabled = !task.isEnabled).also { updatedTask = it }
+                    } else {
+                        task
+                    }
                 },
             )
         }
+        updatedTask?.let { task ->
+            if (task.isEnabled) {
+                TaskReminderScheduler.scheduleTask(getApplication(), task)
+            } else {
+                TaskReminderScheduler.cancelTask(getApplication(), task.id)
+            }
+        }
+        persistScheduledTasks()
     }
 
-    fun createScheduledTask(rawPrompt: String, scheduleLabel: String = "Daily • Custom") {
+    fun createScheduledTask(
+        rawPrompt: String,
+        hour: Int = 9,
+        minute: Int = 0,
+        repeatDaily: Boolean = true,
+    ) {
         val clean = rawPrompt.trim()
         if (clean.isEmpty()) return
         val title = clean.take(38).replaceFirstChar { it.uppercaseChar() }
         val newTask = ScheduledTaskItem(
             title = title,
             description = clean,
-            scheduleLabel = scheduleLabel,
+            scheduleLabel = formatScheduleLabel(hour, minute, repeatDaily),
             promptTemplate = clean,
             isEnabled = true,
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            repeatDaily = repeatDaily,
+            isCustom = true,
         )
         _workspace.update {
             it.copy(scheduledTasks = listOf(newTask) + it.scheduledTasks)
+        }
+        TaskReminderScheduler.scheduleTask(getApplication(), newTask)
+        persistScheduledTasks()
+    }
+
+    fun updateScheduledTaskTime(taskId: String, hour: Int, minute: Int) {
+        var updatedTask: ScheduledTaskItem? = null
+        _workspace.update { state ->
+            state.copy(
+                scheduledTasks = state.scheduledTasks.map { task ->
+                    if (task.id == taskId) {
+                        task.copy(
+                            hour = hour.coerceIn(0, 23),
+                            minute = minute.coerceIn(0, 59),
+                            scheduleLabel = formatScheduleLabel(hour, minute, task.repeatDaily),
+                        ).also { updatedTask = it }
+                    } else {
+                        task
+                    }
+                },
+            )
+        }
+        updatedTask?.let { task ->
+            if (task.isEnabled) {
+                TaskReminderScheduler.scheduleTask(getApplication(), task)
+            }
+        }
+        persistScheduledTasks()
+    }
+
+    fun deleteScheduledTask(taskId: String) {
+        TaskReminderScheduler.cancelTask(getApplication(), taskId)
+        _workspace.update { state ->
+            state.copy(
+                scheduledTasks = state.scheduledTasks.filterNot { it.id == taskId },
+            )
+        }
+        persistScheduledTasks()
+    }
+
+    fun sendTestTaskNotification(task: ScheduledTaskItem): Boolean {
+        return TaskReminderScheduler.showReminderNotification(
+            context = getApplication(),
+            taskId = "test_${task.id}",
+            title = task.title,
+            description = task.description,
+            prompt = task.promptTemplate,
+        )
+    }
+
+    private fun persistScheduledTasks() {
+        val tasksSnapshot = _workspace.value.scheduledTasks
+        viewModelScope.launch {
+            scheduledTasksRepository.save(tasksSnapshot)
         }
     }
 
@@ -796,6 +1009,7 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateVoiceLanguage(language: VoiceLanguage) {
+        voiceController.setVoiceLanguage(language)
         viewModelScope.launch {
             settingsRepository.updateVoiceLanguage(language)
         }
@@ -853,6 +1067,18 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateCustomQuickChips(chips: List<QuickChipItem>) {
+        viewModelScope.launch {
+            settingsRepository.updateCustomQuickChips(chips)
+        }
+    }
+
+    fun resetQuickChipsToDefault() {
+        viewModelScope.launch {
+            settingsRepository.resetQuickChipsToDefault()
+        }
+    }
+
     fun clearChat() {
         activeGenerationJob?.cancel()
         _isThinking.value = false
@@ -872,11 +1098,14 @@ class MonoViewModel(application: Application) : AndroidViewModel(application) {
         _messages.value = emptyList()
         _pendingPhoto.value = null
         _bannerMessage.value = null
+        val previousTasks = _workspace.value.scheduledTasks
+        previousTasks.forEach { TaskReminderScheduler.cancelTask(getApplication(), it.id) }
         _workspace.value = WorkspaceData(
             selectedVideoTemplate = DefaultWorkspaceCatalog.initialVideoTemplates().firstOrNull(),
         )
         viewModelScope.launch {
             chatHistoryRepository.deleteAll()
+            scheduledTasksRepository.deleteAll()
             settingsRepository.clearAll()
             withContext(Dispatchers.IO) {
                 val app = getApplication<Application>()

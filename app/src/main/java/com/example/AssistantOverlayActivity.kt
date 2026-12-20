@@ -16,13 +16,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MainActivity
 import com.example.data.MonoSettings
 import com.example.data.SettingsRepository
+import com.example.data.VoiceLanguage
 import com.example.ui.components.AssistantOverlay
+import kotlinx.coroutines.launch
 import com.example.ui.theme.MonoAiTheme
 import com.example.voice.VoiceController
 
@@ -64,11 +67,16 @@ class AssistantOverlayActivity : ComponentActivity() {
             var finalTranscript by remember { mutableStateOf("") }
             var errorMessage by remember { mutableStateOf<String?>(null) }
 
-            val startHeadlessListening: () -> Unit = {
+            val scope = rememberCoroutineScope()
+            var selectedLanguage by remember(settings.voiceLanguage) {
+                mutableStateOf(settings.voiceLanguage)
+            }
+
+            val startHeadlessListeningWithLanguage: (VoiceLanguage) -> Unit = { lang ->
                 errorMessage = null
                 finalTranscript = ""
                 controller.startListening(
-                    preferredLanguage = settings.voiceLanguage,
+                    preferredLanguage = lang,
                     onResult = { transcript ->
                         finalTranscript = transcript
                     },
@@ -76,6 +84,10 @@ class AssistantOverlayActivity : ComponentActivity() {
                         errorMessage = message
                     },
                 )
+            }
+
+            val startHeadlessListening: () -> Unit = {
+                startHeadlessListeningWithLanguage(selectedLanguage)
             }
 
             val permissionLauncher = rememberLauncherForActivityResult(
@@ -115,6 +127,17 @@ class AssistantOverlayActivity : ComponentActivity() {
                     rmsLevel = rmsLevel,
                     glowOnTouchEnabled = settings.glowOnTouchEnabled,
                     glowIntensityMode = settings.glowIntensityMode,
+                    selectedLanguage = selectedLanguage,
+                    onSelectLanguage = { newLang ->
+                        selectedLanguage = newLang
+                        controller.setVoiceLanguage(newLang)
+                        scope.launch {
+                            settingsRepository.updateVoiceLanguage(newLang)
+                        }
+                        if (isListening && hasMicPermission) {
+                            startHeadlessListeningWithLanguage(newLang)
+                        }
+                    },
                     onToggleListening = {
                         if (isListening) {
                             controller.stopListening()
@@ -130,6 +153,10 @@ class AssistantOverlayActivity : ComponentActivity() {
                     onExpandToChat = { transcript ->
                         controller.stopListening()
                         openMainChat(transcript)
+                    },
+                    onSubmitText = { typedPrompt ->
+                        controller.stopListening()
+                        openMainChat(typedPrompt)
                     },
                     onDismiss = {
                         controller.stopListening()
@@ -152,7 +179,9 @@ class AssistantOverlayActivity : ComponentActivity() {
             }
         }
         startActivity(chatIntent)
-        finishWithNoFlash()
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
     private fun finishWithNoFlash() {

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -28,8 +29,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.tasks.TaskReminderScheduler
 import com.example.ui.AssistantStatus
 import com.example.ui.MonoViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.example.ui.components.LiquidGlassNavigationDrawer
 import com.example.ui.screens.AboutAppScreen
 import com.example.ui.screens.CameraScreen
@@ -55,6 +58,8 @@ const val ROUTE_STORAGE = "settings_storage"
 const val ROUTE_ABOUT = "settings_about"
 
 class MainActivity : ComponentActivity() {
+    private val pendingIncomingPrompt = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -64,13 +69,18 @@ class MainActivity : ComponentActivity() {
             android.util.Log.e("MainActivity", "AppCheck init skipped safely", t)
         }
 
+        extractPromptFromIntent(intent)
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
 
         setContent {
+            val incomingPrompt by pendingIncomingPrompt.collectAsStateWithLifecycle()
             MonoAiApp(
+                incomingPrompt = incomingPrompt,
+                onConsumeIncomingPrompt = { pendingIncomingPrompt.value = null },
                 onThemeChanged = { isDark ->
                     val style = if (isDark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -85,11 +95,32 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractPromptFromIntent(intent)
+    }
+
+    private fun extractPromptFromIntent(intent: Intent?) {
+        if (intent == null) return
+        val prompt = intent.getStringExtra(AssistantOverlayActivity.EXTRA_ASSISTANT_TRANSCRIPT)
+            ?.takeIf { it.isNotBlank() }
+            ?: intent.getStringExtra(TaskReminderScheduler.EXTRA_TASK_PROMPT)
+                ?.takeIf { it.isNotBlank() }
+        if (prompt != null) {
+            pendingIncomingPrompt.value = prompt
+            intent.removeExtra(AssistantOverlayActivity.EXTRA_ASSISTANT_TRANSCRIPT)
+            intent.removeExtra(TaskReminderScheduler.EXTRA_TASK_PROMPT)
+        }
+    }
 }
 
 @Composable
 fun MonoAiApp(
     onThemeChanged: (Boolean) -> Unit,
+    incomingPrompt: String? = null,
+    onConsumeIncomingPrompt: () -> Unit = {},
     monoViewModel: MonoViewModel = viewModel(),
 ) {
     val navController = rememberNavController()
@@ -101,6 +132,15 @@ fun MonoAiApp(
 
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
+    }
+
+    LaunchedEffect(incomingPrompt) {
+        val clean = incomingPrompt?.trim().orEmpty()
+        if (clean.isNotEmpty()) {
+            onConsumeIncomingPrompt()
+            navController.popBackStack(ROUTE_CHAT, inclusive = false)
+            monoViewModel.sendMessage(clean)
+        }
     }
 
     val navigateBackToChat: () -> Unit = {
@@ -134,6 +174,10 @@ fun MonoAiApp(
                     ChatScreen(
                         uiState = uiState,
                         onSendMessage = monoViewModel::sendMessage,
+                        onRegenerateMessage = monoViewModel::regenerateAssistantMessage,
+                        onEditUserMessage = monoViewModel::editAndResendUserMessage,
+                        onSaveCustomQuickChips = monoViewModel::updateCustomQuickChips,
+                        onResetCustomQuickChips = monoViewModel::resetQuickChipsToDefault,
                         onSetPendingPhoto = monoViewModel::setPendingPhoto,
                         onOpenCamera = {
                             navController.navigate(ROUTE_CAMERA) {
@@ -153,6 +197,7 @@ fun MonoAiApp(
                         onSpeakMessage = monoViewModel::speakMessage,
                         onClearChat = monoViewModel::clearChat,
                         onSetChatMode = monoViewModel::setChatMode,
+                        onSelectVoiceLanguage = monoViewModel::updateVoiceLanguage,
                         onSaveReplyToLibrary = monoViewModel::saveReplyToLibrary,
                         onOpenMenu = { drawerVisible = true },
                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
@@ -250,7 +295,12 @@ fun MonoAiApp(
                         onOpenMenu = { drawerVisible = true },
                         onBack = navigateBackToChat,
                         onToggleTask = monoViewModel::toggleScheduledTask,
-                        onCreateTask = { prompt -> monoViewModel.createScheduledTask(prompt) },
+                        onCreateTask = { prompt, hour, minute ->
+                            monoViewModel.createScheduledTask(prompt, hour, minute)
+                        },
+                        onUpdateTaskTime = monoViewModel::updateScheduledTaskTime,
+                        onDeleteTask = monoViewModel::deleteScheduledTask,
+                        onTestTaskNotification = monoViewModel::sendTestTaskNotification,
                         onRunTaskInChat = { task ->
                             navigateBackToChat()
                             monoViewModel.sendMessage(task.promptTemplate)
@@ -321,6 +371,8 @@ fun MonoAiApp(
                         },
                         onToggleGlowOnTouch = monoViewModel::updateGlowOnTouch,
                         onSelectGlowIntensityMode = monoViewModel::updateGlowIntensityMode,
+                        onSaveCustomQuickChips = monoViewModel::updateCustomQuickChips,
+                        onResetCustomQuickChips = monoViewModel::resetQuickChipsToDefault,
                     )
                 }
 

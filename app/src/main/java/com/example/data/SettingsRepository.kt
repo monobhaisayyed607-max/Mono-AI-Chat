@@ -10,6 +10,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
 private val Context.monoSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "mono_ai_settings"
@@ -63,6 +66,52 @@ enum class GlowIntensityMode(
     ),
 }
 
+data class QuickChipItem(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val prompt: String,
+    val iconKey: String = "spark",
+)
+
+fun defaultQuickChips(): List<QuickChipItem> = listOf(
+    QuickChipItem(
+        id = "quick_chip_translate_hindi",
+        label = "Translate to Hindi",
+        prompt = "Translate \"Hello, how are you today?\" into natural Hindi",
+        iconKey = "translate",
+    ),
+    QuickChipItem(
+        id = "quick_chip_quantum_hinglish",
+        label = "Explain quantum physics in Hinglish",
+        prompt = "Explain quantum physics in simple Hinglish",
+        iconKey = "spark",
+    ),
+    QuickChipItem(
+        id = "quick_chip_write_email",
+        label = "Write an email",
+        prompt = "Write a polite and professional email",
+        iconKey = "mail",
+    ),
+    QuickChipItem(
+        id = "quick_chip_trip_plan",
+        label = "Plan Mumbai to Pune trip",
+        prompt = "Plan a fun 2-day Mumbai to Pune trip itinerary",
+        iconKey = "bolt",
+    ),
+    QuickChipItem(
+        id = "quick_chip_productivity",
+        label = "Productivity tip",
+        prompt = "Give me a quick, practical productivity tip for today",
+        iconKey = "book",
+    ),
+    QuickChipItem(
+        id = "quick_chip_summarize_notes",
+        label = "Summarize notes",
+        prompt = "Help me summarize my notes into clear bullet points",
+        iconKey = "doc",
+    ),
+)
+
 data class MonoSettings(
     val customApiKey: String = "",
     val voiceLanguage: VoiceLanguage = VoiceLanguage.HINGLISH,
@@ -75,6 +124,7 @@ data class MonoSettings(
     val isFavoriteChat: Boolean = false,
     val glowOnTouchEnabled: Boolean = true,
     val glowIntensityMode: GlowIntensityMode = GlowIntensityMode.NATURAL,
+    val customQuickChips: List<QuickChipItem> = defaultQuickChips(),
 )
 
 class SettingsRepository(private val context: Context) {
@@ -91,6 +141,7 @@ class SettingsRepository(private val context: Context) {
         val IS_FAVORITE_CHAT = booleanPreferencesKey("is_favorite_chat")
         val GLOW_ON_TOUCH_ENABLED = booleanPreferencesKey("glow_on_touch_enabled")
         val GLOW_INTENSITY_MODE = stringPreferencesKey("glow_intensity_mode")
+        val CUSTOM_QUICK_CHIPS = stringPreferencesKey("custom_quick_chips_json")
     }
 
     val settingsFlow: Flow<MonoSettings> = context.monoSettingsDataStore.data.map { prefs ->
@@ -100,6 +151,12 @@ class SettingsRepository(private val context: Context) {
         val glowModeName = prefs[Keys.GLOW_INTENSITY_MODE] ?: GlowIntensityMode.NATURAL.name
         val glowMode = GlowIntensityMode.entries.firstOrNull { it.name == glowModeName }
             ?: GlowIntensityMode.NATURAL
+        val chipsJson = prefs[Keys.CUSTOM_QUICK_CHIPS]
+        val quickChips = if (chipsJson.isNullOrBlank()) {
+            defaultQuickChips()
+        } else {
+            decodeQuickChips(chipsJson)
+        }
         MonoSettings(
             customApiKey = prefs[Keys.CUSTOM_API_KEY].orEmpty(),
             voiceLanguage = language,
@@ -112,6 +169,7 @@ class SettingsRepository(private val context: Context) {
             isFavoriteChat = prefs[Keys.IS_FAVORITE_CHAT] ?: false,
             glowOnTouchEnabled = prefs[Keys.GLOW_ON_TOUCH_ENABLED] ?: true,
             glowIntensityMode = glowMode,
+            customQuickChips = quickChips,
         )
     }
 
@@ -181,9 +239,60 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateCustomQuickChips(chips: List<QuickChipItem>) {
+        context.monoSettingsDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_QUICK_CHIPS] = encodeQuickChips(chips)
+        }
+    }
+
+    suspend fun resetQuickChipsToDefault() {
+        context.monoSettingsDataStore.edit { prefs ->
+            prefs.remove(Keys.CUSTOM_QUICK_CHIPS)
+        }
+    }
+
     suspend fun clearAll() {
         context.monoSettingsDataStore.edit { prefs ->
             prefs.clear()
+        }
+    }
+
+    companion object {
+        private fun encodeQuickChips(chips: List<QuickChipItem>): String {
+            val arr = JSONArray()
+            chips.forEach { chip ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", chip.id)
+                        put("label", chip.label)
+                        put("prompt", chip.prompt)
+                        put("iconKey", chip.iconKey)
+                    },
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeQuickChips(raw: String): List<QuickChipItem> {
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val label = obj.optString("label", "").trim()
+                        val prompt = obj.optString("prompt", "").trim()
+                        if (label.isEmpty() || prompt.isEmpty()) continue
+                        add(
+                            QuickChipItem(
+                                id = obj.optString("id", UUID.randomUUID().toString()),
+                                label = label,
+                                prompt = prompt,
+                                iconKey = obj.optString("iconKey", "spark").ifBlank { "spark" },
+                            ),
+                        )
+                    }
+                }
+            }.getOrElse { defaultQuickChips() }
         }
     }
 }

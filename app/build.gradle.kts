@@ -35,7 +35,7 @@ android {
         normalizeKey(props.getProperty("GEMINI_API_KEY"))
       }.getOrNull()
 
-      val raw = normalizeKey(System.getenv("GEMINI_API_KEY"))
+      val raw = normalizeKey(providers.environmentVariable("GEMINI_API_KEY").orNull)
         ?: readKeyFromFile(rootProject.file(".env"))
         ?: normalizeKey(providers.gradleProperty("GEMINI_API_KEY").orNull)
         ?: readKeyFromFile(rootProject.file("local.properties"))

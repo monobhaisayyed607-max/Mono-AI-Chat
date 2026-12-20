@@ -51,6 +51,11 @@ data class ScheduledTaskItem(
     val scheduleLabel: String,
     val promptTemplate: String,
     val isEnabled: Boolean = true,
+    val hour: Int = 8,
+    val minute: Int = 0,
+    val repeatDaily: Boolean = true,
+    val isCustom: Boolean = false,
+    val triggerAtMillis: Long? = null,
 )
 
 enum class ToolsHubTab(val label: String) {
@@ -160,22 +165,31 @@ object DefaultWorkspaceCatalog {
             scheduleLabel = "Daily • 8:00 AM",
             promptTemplate = "Give me a crisp morning briefing: 3 top focus habits for today and 1 motivating thought in Hinglish.",
             isEnabled = true,
+            hour = 8,
+            minute = 0,
+            repeatDaily = true,
         ),
         ScheduledTaskItem(
             id = "task_smart_reminders",
             title = "Smart Hydration & Break Reminders",
             description = "Gentle mid-day nudges to stretch, hydrate, and reset focus.",
-            scheduleLabel = "Weekdays • 2:00 PM",
+            scheduleLabel = "Daily • 2:00 PM",
             promptTemplate = "Create a quick 5-minute afternoon recharge routine and 2 reminder cues to stay sharp.",
             isEnabled = true,
+            hour = 14,
+            minute = 0,
+            repeatDaily = true,
         ),
         ScheduledTaskItem(
             id = "task_email_drafts",
             title = "Email Draft Ideas",
             description = "Polite follow-up and client update templates ready in seconds.",
-            scheduleLabel = "Mon & Thu • 10:00 AM",
+            scheduleLabel = "Daily • 10:00 AM",
             promptTemplate = "Draft 2 concise, polite professional email templates for project status follow-ups.",
             isEnabled = false,
+            hour = 10,
+            minute = 0,
+            repeatDaily = true,
         ),
         ScheduledTaskItem(
             id = "task_evening_checkin",
@@ -184,6 +198,9 @@ object DefaultWorkspaceCatalog {
             scheduleLabel = "Daily • 8:30 PM",
             promptTemplate = "Guide me through a 3-question evening productivity check-in so I can wrap up today cleanly.",
             isEnabled = true,
+            hour = 20,
+            minute = 30,
+            repeatDaily = true,
         ),
     )
 

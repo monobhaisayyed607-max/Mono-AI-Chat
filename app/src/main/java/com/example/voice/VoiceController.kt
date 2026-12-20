@@ -547,6 +547,14 @@ class VoiceController(context: Context) {
         Log.w(TAG, "Preferred TTS locales unavailable ($candidates); using engine default.")
     }
 
+    fun setVoiceLanguage(language: VoiceLanguage) {
+        mainHandler.post {
+            if (isTtsInitialized) {
+                applyTtsLocale("", language)
+            }
+        }
+    }
+
     internal fun cleanTextForSpeech(raw: String): String {
         val markdownStripped = raw
             .replace(Regex("```[\\s\\S]*?```"), " code snippet ")

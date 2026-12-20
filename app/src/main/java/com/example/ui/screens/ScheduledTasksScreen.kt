@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.pm.PackageManager
+import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -35,8 +38,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
@@ -49,6 +54,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.ScheduledTaskItem
+import com.example.data.formatScheduleLabel
 import com.example.ui.components.AuroraLiquidBackdrop
 import com.example.ui.components.LiquidGlassIconButton
 import com.example.ui.components.LiquidGlassPressableSurface
@@ -80,7 +87,10 @@ fun ScheduledTasksScreen(
     onOpenMenu: () -> Unit,
     onBack: () -> Unit,
     onToggleTask: (String) -> Unit,
-    onCreateTask: (String) -> Unit,
+    onCreateTask: (String, Int, Int) -> Unit,
+    onUpdateTaskTime: (String, Int, Int) -> Unit = { _, _, _ -> },
+    onDeleteTask: (String) -> Unit = {},
+    onTestTaskNotification: (ScheduledTaskItem) -> Boolean = { false },
     onRunTaskInChat: (ScheduledTaskItem) -> Unit,
     onStartVoiceDictation: ((String) -> Unit) -> Unit,
     onStopVoiceInput: () -> Unit,
@@ -91,6 +101,45 @@ fun ScheduledTasksScreen(
     val context = LocalContext.current
     val view = LocalView.current
     var taskInput by rememberSaveable { mutableStateOf("") }
+    var selectedHour by rememberSaveable { mutableIntStateOf(9) }
+    var selectedMinute by rememberSaveable { mutableIntStateOf(0) }
+    var pendingNotificationAction by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) {
+            onPermissionDenied("Allow notifications so reminders can alert you on time.")
+        } else {
+            val testId = pendingNotificationAction
+            if (testId != null) {
+                tasks.firstOrNull { it.id == testId }?.let { task ->
+                    if (onTestTaskNotification(task)) {
+                        Toast.makeText(context, "Test reminder notification sent", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        pendingNotificationAction = null
+    }
+
+    val ensureNotificationPermission: (onGranted: () -> Unit, taskIdForRetry: String?) -> Unit =
+        { onGranted, taskIdForRetry ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val hasNotifPerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasNotifPerm) {
+                    onGranted()
+                } else {
+                    pendingNotificationAction = taskIdForRetry
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
+                onGranted()
+            }
+        }
 
     val audioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -98,7 +147,8 @@ fun ScheduledTasksScreen(
         if (granted) {
             onStartVoiceDictation { spoken ->
                 taskInput = spoken
-                onCreateTask(spoken)
+                onCreateTask(spoken, selectedHour, selectedMinute)
+                ensureNotificationPermission({}, null)
             }
         } else {
             onPermissionDenied("Microphone permission is needed for voice task creation.")
@@ -116,7 +166,8 @@ fun ScheduledTasksScreen(
             if (hasPerm) {
                 onStartVoiceDictation { spoken ->
                     taskInput = spoken
-                    onCreateTask(spoken)
+                    onCreateTask(spoken, selectedHour, selectedMinute)
+                    ensureNotificationPermission({}, null)
                 }
             } else {
                 audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -128,7 +179,13 @@ fun ScheduledTasksScreen(
         val clean = taskInput.trim()
         if (clean.isNotEmpty()) {
             taskInput = ""
-            onCreateTask(clean)
+            onCreateTask(clean, selectedHour, selectedMinute)
+            ensureNotificationPermission({}, null)
+            Toast.makeText(
+                context,
+                "Reminder set for ${formatScheduleLabel(selectedHour, selectedMinute)}",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -212,22 +269,72 @@ fun ScheduledTasksScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    LiquidGlassSurface(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 720.dp),
-                        shape = RoundedCornerShape(34.dp),
-                        elevation = 16.dp,
-                        isHighlighted = isListening,
-                        isDock = true,
-                        customShadowColor = glass.orbSecondary,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            LiquidGlassPressableSurface(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    TimePickerDialog(
+                                        context,
+                                        { _, h, m ->
+                                            selectedHour = h
+                                            selectedMinute = m
+                                        },
+                                        selectedHour,
+                                        selectedMinute,
+                                        false,
+                                    ).show()
+                                },
+                                shape = CircleShape,
+                                elevation = 8.dp,
+                                customShadowColor = glass.orbPrimary,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("scheduled_task_time_picker"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Schedule,
+                                        contentDescription = "Pick reminder time",
+                                        tint = glass.orbPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = formatScheduleLabel(selectedHour, selectedMinute),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+
+                        LiquidGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(34.dp),
+                            elevation = 16.dp,
+                            isHighlighted = isListening,
+                            isDock = true,
+                            customShadowColor = glass.orbSecondary,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                             TextField(
                                 value = taskInput,
                                 onValueChange = { taskInput = it },
@@ -295,6 +402,7 @@ fun ScheduledTasksScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             },
@@ -388,8 +496,102 @@ fun ScheduledTasksScreen(
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    if (task.isCustom) {
+                                        IconButton(
+                                            onClick = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                onDeleteTask(task.id)
+                                            },
+                                            modifier = Modifier.testTag("delete_task_${task.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Delete,
+                                                contentDescription = "Delete reminder",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+
+                                    LiquidGlassPressableSurface(
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            TimePickerDialog(
+                                                context,
+                                                { _, h, m ->
+                                                    onUpdateTaskTime(task.id, h, m)
+                                                },
+                                                task.hour,
+                                                task.minute,
+                                                false,
+                                            ).show()
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = 6.dp,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("edit_time_${task.id}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Schedule,
+                                                contentDescription = "Change reminder time",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+
+                                    LiquidGlassPressableSurface(
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            ensureNotificationPermission(
+                                                {
+                                                    if (onTestTaskNotification(task)) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Test reminder notification sent",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                },
+                                                task.id,
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = 6.dp,
+                                        customShadowColor = glass.orbSecondary,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("test_task_${task.id}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.NotificationsActive,
+                                                contentDescription = null,
+                                                tint = glass.orbSecondary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = "Test",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+
                                     LiquidGlassPressableSurface(
                                         onClick = { onRunTaskInChat(task) },
                                         shape = RoundedCornerShape(16.dp),
@@ -411,7 +613,7 @@ fun ScheduledTasksScreen(
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "Run with Mono AI",
+                                                text = "Run",
                                                 style = MaterialTheme.typography.labelMedium.copy(
                                                     fontWeight = FontWeight.SemiBold,
                                                 ),

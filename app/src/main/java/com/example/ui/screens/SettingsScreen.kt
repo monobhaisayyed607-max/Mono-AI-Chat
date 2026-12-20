@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -59,9 +60,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.GoogleUserAccount
 import com.example.data.MonoSettings
+import com.example.data.QuickChipItem
 import com.example.data.VoiceLanguage
 import com.example.data.GlowIntensityMode
 import com.example.ui.components.AuroraLiquidBackdrop
+import com.example.ui.components.CustomizeQuickChipsDialog
 import com.example.ui.components.LiquidGlassIconButton
 import com.example.ui.components.LiquidGlassPressableSurface
 import com.example.ui.components.LiquidGlassSegmentOption
@@ -87,9 +90,12 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onToggleGlowOnTouch: (Boolean) -> Unit,
     onSelectGlowIntensityMode: (GlowIntensityMode) -> Unit,
+    onSaveCustomQuickChips: (List<QuickChipItem>) -> Unit = {},
+    onResetCustomQuickChips: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    var showCustomizeChipsDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -435,6 +441,58 @@ fun SettingsScreen(
                         }
                     }
 
+                    // 3.8. Customize Quick Suggestion Chips Card
+                    item(key = "card_quick_chips") {
+                        val glass = LocalMonoGlassTokens.current
+                        val chipCount = settings.customQuickChips.size
+                        LiquidGlassPressableSurface(
+                            onClick = { showCustomizeChipsDialog = true },
+                            shape = RoundedCornerShape(24.dp),
+                            elevation = 10.dp,
+                            customShadowColor = glass.orbSecondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .scrollDepthEffect(listState, "card_quick_chips")
+                                .testTag("settings_quick_chips_row"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = null,
+                                    tint = glass.orbSecondary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.customize_chips_title),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "$chipCount active chips • Add, edit, remove, or reset",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
                     // 4. App Info & Storage Navigation Card
                     item(key = "card_app_info_storage") {
                         val glass = LocalMonoGlassTokens.current
@@ -540,6 +598,21 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        if (showCustomizeChipsDialog) {
+            CustomizeQuickChipsDialog(
+                chips = settings.customQuickChips,
+                onDismiss = { showCustomizeChipsDialog = false },
+                onSave = { updated ->
+                    onSaveCustomQuickChips(updated)
+                    showCustomizeChipsDialog = false
+                },
+                onResetDefaults = {
+                    onResetCustomQuickChips()
+                    showCustomizeChipsDialog = false
+                },
+            )
         }
     }
 }

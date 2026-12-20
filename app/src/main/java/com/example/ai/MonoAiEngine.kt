@@ -11,14 +11,13 @@ import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -34,15 +33,18 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "MonoAiEngine"
-private const val GEMINI_REST_MODEL = "gemini-2.5-flash"
-private const val GEMINI_REST_FALLBACK_MODEL = "gemini-2.0-flash"
+private const val GEMINI_REST_MODEL = "gemini-3.5-flash-lite"
+private const val GEMINI_REST_FALLBACK_MODEL = "gemini-3.8-flash"
 private const val GEMINI_REST_ENDPOINT =
     "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_REST_MODEL:generateContent"
+private const val GEMINI_LIST_MODELS_ENDPOINT =
+    "https://generativelanguage.googleapis.com/v1beta/models"
 private const val GEMINI_API_KEY_PLACEHOLDER = "GEMINI_API_KEY_DEFAULT_VALUE"
-private const val FIREBASE_PRIMARY_MODEL = "gemini-2.5-flash"
-private const val FIREBASE_FALLBACK_MODEL = "gemini-2.0-flash"
-private const val PRIMARY_TIMEOUT_MS = 30_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val FIREBASE_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val FIREBASE_FALLBACK_MODEL = "gemini-3.8-flash"
+private const val FALLBACK_TIMEOUT_MS = 45_000L
+private val WORD_TOKEN_REGEX = Regex("\\S+\\s*|\\s+")
+private val REDACTED_KEY_REGEX = Regex("(?:AIza[0-9A-Za-z_\\-]{20,}|AQ\\.[0-9A-Za-z_\\-.]{20,})")
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -74,10 +76,13 @@ class MonoAiEngine(
     private val appContext: Context? = null,
 ) {
 
+    @Volatile
+    private var discoveredFlashModel: String? = null
+
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .build()
     }
@@ -97,6 +102,7 @@ class MonoAiEngine(
         appendLine("- Creator: Developer Mono Sayyed (Instagram: @mono_bhai_786), based at Shop No. 17, 1st Floor, Manish Market, Mumbai.")
         appendLine("- Specialty: Mobile OS & Smart Android Utility Applications.")
         appendLine("- Official App Release: \"Mono Mobile Repair\" by Developer Mono Sayyed IS officially released and available on APKPure (Version v3.2.0.0, updated 2026-12-16). Always confirm it is live on APKPure at v3.2.0.0.")
+        appendLine("- Real Device Capability: You CAN schedule real on-device Android notification reminders and daily tasks directly from chat. Whenever a scheduled reminder note appears under active context, warmly confirm the reminder title and exact time to the user.")
         if (extraContextInstructions.isNotBlank()) {
             appendLine()
             appendLine("Active user customizations & mode:")
@@ -145,75 +151,144 @@ class MonoAiEngine(
         attachedDocument: AttachedDocument? = null,
         extraContextInstructions: String = "",
     ): Flow<String> = flow {
+        val keyDiagnostic = diagnoseApiKeyState(customApiKey = customApiKey)
         val apiKey = resolveConfiguredGeminiApiKey(customApiKey)
         val systemInstructionText = buildSystemInstructionText(
             preferredLanguage = preferredLanguage,
             extraContextInstructions = extraContextInstructions,
         )
+        val diagnostics = mutableListOf<String>()
 
-        // 1. Try direct Gemini REST API when a valid API key is configured
-        if (apiKey.isNotEmpty() && apiKey != GEMINI_API_KEY_PLACEHOLDER) {
+        // 1. Try direct Gemini REST API (SSE streaming, then exact :generateContent endpoint)
+        if (apiKey.isNotEmpty() && keyDiagnostic == null) {
             Log.d(
                 TAG,
-                "streamReply: hasGeminiApiKey=true, endpoint=$GEMINI_REST_ENDPOINT",
+                "streamReply: keyConfigured=true, primaryEndpoint=$GEMINI_REST_ENDPOINT",
             )
-            val restReply = try {
-                withTimeout(PRIMARY_TIMEOUT_MS) {
-                    callGeminiRestGenerateContent(
+            var emittedAnyChunk = false
+            var restFailureCode: String? = null
+            val restSucceeded = try {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamGeminiRestGenerateContent(
                         apiKey = apiKey,
                         history = history,
                         userMessage = userMessage,
                         attachedImage = attachedImage,
                         attachedDocument = attachedDocument,
                         systemInstructionText = systemInstructionText,
+                        onDiagnostic = { code -> restFailureCode = code },
+                        onDelta = { delta ->
+                            emittedAnyChunk = true
+                            emitWordByWord(delta) { token ->
+                                emit(token)
+                            }
+                        },
                     )
                 }
+                emittedAnyChunk
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Gemini REST call failed; trying fallback", e)
-                null
+                val diag = restFailureCode ?: formatExceptionDiagnostic(e, apiKey)
+                Log.e(TAG, "Gemini REST failed (emittedAny=$emittedAnyChunk): $diag", e)
+                if (!emittedAnyChunk) {
+                    diagnostics.add(diag)
+                }
+                emittedAnyChunk
             }
 
-            if (!restReply.isNullOrBlank()) {
-                emit(restReply)
+            if (restSucceeded) {
                 return@flow
             }
+            if (diagnostics.isEmpty()) {
+                diagnostics.add(restFailureCode ?: "REST_EMPTY_RESPONSE")
+            }
         } else {
-            Log.w(TAG, "GEMINI_API_KEY not configured in BuildConfig; trying Firebase AI Logic / conversational fallback.")
+            val missingKeyCode = keyDiagnostic ?: "KEY_EMPTY"
+            Log.e(TAG, "GEMINI_API_KEY unavailable at runtime: $missingKeyCode")
+            diagnostics.add(missingKeyCode)
         }
 
-        // 2. Try Firebase AI Logic if initialized on this device
+        // 2. Try Firebase AI Logic streaming if initialized on this device
         if (isFirebaseInitialized(appContext)) {
-            val firebaseReply = tryFirebaseAiFallback(
+            var firebaseEmitted = false
+            var firebaseDiag: String? = null
+            val firebaseOk = tryFirebaseAiFallbackStream(
                 history = history,
                 userMessage = userMessage,
                 attachedImage = attachedImage,
                 attachedDocument = attachedDocument,
                 systemInstructionText = systemInstructionText,
+                onDiagnostic = { code -> firebaseDiag = code },
+                onDelta = { delta ->
+                    firebaseEmitted = true
+                    emitWordByWord(delta) { token ->
+                        emit(token)
+                    }
+                },
             )
-            if (!firebaseReply.isNullOrBlank()) {
-                emit(firebaseReply)
+            if (firebaseOk && firebaseEmitted) {
                 return@flow
             }
+            if (!firebaseDiag.isNullOrBlank()) {
+                diagnostics.add("FB:$firebaseDiag")
+            }
+        } else {
+            diagnostics.add("FB_NOT_INIT")
         }
 
-        // 3. Warm, friendly Hinglish/Hindi/English fallback so chat never shows a raw key error
-        emit(
-            buildFriendlyFallbackReply(
+        // 3. Warm, friendly Hinglish/Hindi/English fallback (errors stay in Logcat only)
+        if (diagnostics.isNotEmpty()) {
+            val diagnosticSummary = sanitizeDiagnosticText(
+                raw = diagnostics.distinct().joinToString(" | "),
+                apiKey = apiKey,
+            )
+            Log.e(TAG, "All AI paths failed; showing friendly fallback. Details: $diagnosticSummary")
+        }
+        emitWordByWord(
+            chunk = buildFriendlyFallbackReply(
                 userMessage = userMessage,
                 preferredLanguage = preferredLanguage,
             ),
-        )
+        ) { token ->
+            emit(token)
+        }
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun tryFirebaseAiFallback(
+    private suspend fun emitWordByWord(
+        chunk: String,
+        emitToken: suspend (String) -> Unit,
+    ) {
+        if (chunk.isEmpty()) return
+        val tokens = tokenizeForWordStreaming(chunk)
+        if (tokens.size <= 2) {
+            currentCoroutineContext().ensureActive()
+            emitToken(chunk)
+            return
+        }
+        val delayMs = when {
+            tokens.size <= 12 -> 22L
+            tokens.size <= 30 -> 14L
+            else -> 8L
+        }
+        tokens.forEachIndexed { index, token ->
+            currentCoroutineContext().ensureActive()
+            emitToken(token)
+            if (index < tokens.lastIndex) {
+                delay(delayMs)
+            }
+        }
+    }
+
+    private suspend fun tryFirebaseAiFallbackStream(
         history: List<ConversationTurn>,
         userMessage: String,
         attachedImage: android.graphics.Bitmap?,
         attachedDocument: AttachedDocument?,
         systemInstructionText: String,
-    ): String? {
+        onDiagnostic: (String) -> Unit = {},
+        onDelta: suspend (String) -> Unit,
+    ): Boolean {
         val effectivePrompt = buildPromptWithDocumentText(userMessage, attachedDocument)
         val promptContent: Content = content(role = "user") {
             if (attachedImage != null) {
@@ -235,27 +310,37 @@ class MonoAiEngine(
             FIREBASE_FALLBACK_MODEL,
         )
         for (modelName in models) {
+            var emittedForModel = false
             try {
                 val model = createFirebaseModel(
                     modelName = modelName,
                     systemInstructionText = systemInstructionText,
                 )
-                val response = withTimeout(FALLBACK_TIMEOUT_MS) {
-                    if (historyContents.isEmpty()) {
-                        model.generateContent(promptContent)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    val stream = if (historyContents.isEmpty()) {
+                        model.generateContentStream(promptContent)
                     } else {
-                        model.startChat(history = historyContents).sendMessage(promptContent)
+                        model.startChat(history = historyContents).sendMessageStream(promptContent)
+                    }
+                    stream.collect { chunk ->
+                        val text = chunk.text.orEmpty()
+                        if (text.isNotEmpty()) {
+                            emittedForModel = true
+                            onDelta(text)
+                        }
                     }
                 }
-                val text = response.text?.trim().orEmpty()
-                if (text.isNotEmpty()) return text
+                if (emittedForModel) return true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Firebase AI Logic fallback failed for $modelName", e)
+                val diag = formatExceptionDiagnostic(e, "")
+                Log.e(TAG, "Firebase AI Logic stream fallback failed for $modelName: $diag", e)
+                onDiagnostic(diag)
+                if (emittedForModel) return true
             }
         }
-        return null
+        return false
     }
 
     private fun sanitizeHistoryTurns(history: List<ConversationTurn>): List<ConversationTurn> {
@@ -281,6 +366,7 @@ class MonoAiEngine(
     internal fun buildFriendlyFallbackReply(
         userMessage: String,
         preferredLanguage: VoiceLanguage,
+        diagnosticCode: String? = null,
     ): String {
         val normalized = userMessage.trim().lowercase()
         val isDevanagari = userMessage.any { ch -> ch in '\u0900'..'\u097F' }
@@ -303,7 +389,7 @@ class MonoAiEngine(
             normalized.contains("kya haal") ||
             normalized.contains("कैसे हो")
 
-        return when {
+        val baseMessage = when {
             isIdentity -> when {
                 useHindi -> "अस्सलामु अलैकुम! मैं **Mono AI Chat** हूँ — आपका दोस्ताना भारतीय AI असिस्टेंट, जिसे **Developer Mono Sayyed** (@mono_bhai_786) ने बनाया है। अभी ऑनलाइन AI कनेक्शन धीमा या उपलब्ध नहीं है, लेकिन मैं यहाँ आपकी मदद के लिए हमेशा तैयार हूँ। थोड़ी देर में फिर से पूछें!"
                 useEnglish -> "Assalamualaikum! I’m **Mono AI Chat**, your friendly Indian AI assistant created by **Developer Mono Sayyed** (@mono_bhai_786). I’m having trouble reaching the live AI service right now—please check your connection and try again in a moment."
@@ -325,16 +411,20 @@ class MonoAiEngine(
                 else -> "Assalamualaikum! Maine aapka message dekh liya hai, par abhi live AI service connect nahi ho rahi hai isliye main full answer nahi de paa raha hoon. Internet check karke thodi der baad dubara poochhein — main zaroor madad karunga!"
             }
         }
+
+        return baseMessage
     }
 
-    private suspend fun callGeminiRestGenerateContent(
+    private suspend fun streamGeminiRestGenerateContent(
         apiKey: String,
         history: List<ConversationTurn>,
         userMessage: String,
         attachedImage: android.graphics.Bitmap?,
         attachedDocument: AttachedDocument?,
         systemInstructionText: String,
-    ): String {
+        onDiagnostic: (String) -> Unit = {},
+        onDelta: suspend (String) -> Unit,
+    ) {
         val payload = buildGenerateContentRequestBody(
             history = history,
             userMessage = userMessage,
@@ -342,54 +432,221 @@ class MonoAiEngine(
             attachedDocument = attachedDocument,
             systemInstructionText = systemInstructionText,
         )
-        val bodyBytes = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        val models = listOf(GEMINI_REST_MODEL, GEMINI_REST_FALLBACK_MODEL)
+        val payloadBytes = payload.toString().toByteArray(Charsets.UTF_8)
+        val jsonMediaType = "application/json".toMediaType()
+        val initialModels = listOfNotNull(
+            discoveredFlashModel,
+            GEMINI_REST_MODEL,
+            GEMINI_REST_FALLBACK_MODEL,
+        ).distinct()
+        val triedModels = mutableSetOf<String>()
+        val attemptDiagnostics = mutableListOf<String>()
         var lastError: IOException? = null
-        var stopRetrying = false
+        var stopDueToNetwork = false
+        var sawModelNotFound = false
 
-        for (modelName in models) {
-            if (stopRetrying) break
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
-            val request = Request.Builder()
-                .url(endpoint)
-                .header("Content-Type", "application/json; charset=utf-8")
+        suspend fun tryModel(modelName: String): Boolean {
+            if (!triedModels.add(modelName)) return false
+            val sseEndpoint =
+                "https://generativelanguage.googleapis.com/v1beta/models/$modelName:streamGenerateContent?alt=sse"
+            val sseRequest = Request.Builder()
+                .url(sseEndpoint)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-cache")
                 .header("x-goog-api-key", apiKey)
-                .post(bodyBytes)
+                .post(payloadBytes.toRequestBody(jsonMediaType))
                 .build()
 
-            Log.d(TAG, "Sending POST to $endpoint (historyTurns=${history.size})")
+            Log.d(TAG, "Streaming POST to $sseEndpoint (historyTurns=${history.size})")
+            var emittedFromModel = false
             try {
-                okHttpClient.newCall(request).execute().use { response ->
-                    val responseBody = response.body?.string().orEmpty()
-                    Log.d(TAG, "Gemini REST [$modelName] HTTP status=${response.code}, bodyLength=${responseBody.length}")
+                okHttpClient.newCall(sseRequest).execute().use { response ->
                     if (!response.isSuccessful) {
-                        val parsedMessage = parseGeminiErrorMessage(responseBody)
-                            ?: responseBody.take(300).ifBlank { "Gemini API request failed (HTTP ${response.code})." }
-                        val detailedError = "HTTP ${response.code} ($modelName): $parsedMessage"
-                        Log.e(TAG, "Gemini REST error: $detailedError")
-                        lastError = IOException(detailedError)
+                        if (response.code == 404) {
+                            sawModelNotFound = true
+                        }
+                        val responseBody = response.body?.string().orEmpty()
+                        val shortCode = buildHttpDiagnostic(
+                            statusCode = response.code,
+                            rawBody = responseBody,
+                            apiKey = apiKey,
+                            prefix = "SSE:$modelName",
+                        )
+                        Log.e(TAG, "Gemini REST SSE error: $shortCode")
+                        attemptDiagnostics.add(shortCode)
+                        lastError = IOException(shortCode)
+                        return@use
+                    }
+
+                    val source = response.body?.source() ?: run {
+                        val shortCode = "SSE:$modelName EMPTY_BODY"
+                        attemptDiagnostics.add(shortCode)
+                        lastError = IOException(shortCode)
+                        return@use
+                    }
+
+                    while (!source.exhausted()) {
+                        currentCoroutineContext().ensureActive()
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val jsonPayload = line.removePrefix("data:").trim()
+                        if (jsonPayload.isEmpty() || jsonPayload == "[DONE]") continue
+                        val chunkText = extractTextFromGenerateContentResponse(jsonPayload)
+                        if (chunkText.isNotEmpty()) {
+                            emittedFromModel = true
+                            onDelta(chunkText)
+                        }
+                    }
+
+                    if (emittedFromModel) {
+                        return true
+                    }
+                    val shortCode = "SSE:$modelName NO_CANDIDATES"
+                    attemptDiagnostics.add(shortCode)
+                    lastError = IOException(shortCode)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                if (emittedFromModel) {
+                    Log.w(TAG, "Gemini SSE stream interrupted after partial output: ${e.message}")
+                    return true
+                }
+                val shortCode = "SSE:$modelName ${formatExceptionDiagnostic(e, apiKey)}"
+                attemptDiagnostics.add(shortCode)
+                lastError = IOException(shortCode, e)
+                Log.e(TAG, "Gemini REST SSE failed: $shortCode", e)
+                if (e is java.net.UnknownHostException) {
+                    stopDueToNetwork = true
+                }
+            }
+
+            if (stopDueToNetwork) return false
+
+            val restEndpoint =
+                if (modelName == GEMINI_REST_MODEL) {
+                    GEMINI_REST_ENDPOINT
+                } else {
+                    "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
+                }
+            val restRequest = Request.Builder()
+                .url(restEndpoint)
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", apiKey)
+                .post(payloadBytes.toRequestBody(jsonMediaType))
+                .build()
+
+            Log.d(TAG, "Fallback POST to $restEndpoint (historyTurns=${history.size})")
+            try {
+                okHttpClient.newCall(restRequest).execute().use { response ->
+                    val responseBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        if (response.code == 404) {
+                            sawModelNotFound = true
+                        }
+                        val shortCode = buildHttpDiagnostic(
+                            statusCode = response.code,
+                            rawBody = responseBody,
+                            apiKey = apiKey,
+                            prefix = "REST:$modelName",
+                        )
+                        Log.e(TAG, "Gemini REST error: $shortCode")
+                        attemptDiagnostics.add(shortCode)
+                        lastError = IOException(shortCode)
                         if (response.code == 401 || response.code == 403) {
-                            // Invalid/restricted key won't succeed on another model
-                            stopRetrying = true
+                            val summary = attemptDiagnostics.distinct().joinToString(" | ")
+                            onDiagnostic(summary)
+                            throw IOException(summary)
                         }
                         return@use
                     }
-                    if (responseBody.isBlank()) {
-                        lastError = IOException("HTTP ${response.code}: Empty response body from Gemini API ($modelName).")
-                        return@use
+
+                    val fullText = extractTextFromGenerateContentResponse(responseBody)
+                    if (fullText.isNotEmpty()) {
+                        onDelta(fullText)
+                        return true
                     }
-                    val extracted = extractTextFromGenerateContentResponse(responseBody)
-                    if (extracted.isNotBlank()) {
-                        return extracted
-                    }
-                    lastError = IOException("Gemini API returned empty text candidate ($modelName).")
+                    val shortCode = "REST:$modelName NO_CANDIDATES"
+                    attemptDiagnostics.add(shortCode)
+                    lastError = IOException(shortCode)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IOException) {
-                lastError = e
-                Log.w(TAG, "Gemini REST [$modelName] failed: ${e.message}")
+                if (e.message == attemptDiagnostics.distinct().joinToString(" | ")) {
+                    throw e
+                }
+                val shortCode = "REST:$modelName ${formatExceptionDiagnostic(e, apiKey)}"
+                attemptDiagnostics.add(shortCode)
+                lastError = IOException(shortCode, e)
+                Log.e(TAG, "Gemini REST failed: $shortCode", e)
+                if (e is java.net.UnknownHostException) {
+                    stopDueToNetwork = true
+                }
+            }
+            return false
+        }
+
+        // Pass 1: Try primary and fallback Flash models (preferring any previously discovered active model)
+        for (modelName in initialModels) {
+            if (stopDueToNetwork) break
+            if (tryModel(modelName)) {
+                return
             }
         }
-        throw lastError ?: IOException("Gemini REST request failed for all configured models.")
+
+        // Pass 2: If models returned 404, query ListModels and try the best available generateContent Flash model
+        if (sawModelNotFound && !stopDueToNetwork) {
+            val discoveredCandidates = discoverActiveGenerateContentModels(
+                apiKey = apiKey,
+                excludeModels = triedModels,
+            )
+            for (candidate in discoveredCandidates.take(3)) {
+                if (stopDueToNetwork) break
+                Log.i(TAG, "Trying discovered Gemini model from ListModels: $candidate")
+                if (tryModel(candidate)) {
+                    discoveredFlashModel = candidate
+                    return
+                }
+            }
+        }
+
+        val summary = sanitizeDiagnosticText(
+            raw = attemptDiagnostics.distinct().joinToString(" | ").ifBlank {
+                lastError?.message ?: "REST_UNKNOWN_ERROR"
+            },
+            apiKey = apiKey,
+        )
+        onDiagnostic(summary)
+        throw lastError ?: IOException(summary)
+    }
+
+    private fun discoverActiveGenerateContentModels(
+        apiKey: String,
+        excludeModels: Set<String>,
+    ): List<String> {
+        return try {
+            val request = Request.Builder()
+                .url(GEMINI_LIST_MODELS_ENDPOINT)
+                .header("x-goog-api-key", apiKey)
+                .get()
+                .build()
+            okHttpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "ListModels failed: HTTP ${response.code}")
+                    return@use emptyList()
+                }
+                selectPreferredGenerateContentModels(
+                    listModelsJson = body,
+                    excludeModels = excludeModels,
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "ListModels discovery failed: ${e.message}")
+            emptyList()
+        }
     }
 
     internal fun buildGenerateContentRequestBody(
@@ -470,13 +727,44 @@ class MonoAiEngine(
         }
     }
 
-    private fun parseGeminiErrorMessage(rawBody: String): String? {
+    private fun parseGeminiErrorSummary(rawBody: String): String? {
         return try {
             val root = JSONObject(rawBody)
-            root.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+            val err = root.optJSONObject("error") ?: return null
+            val status = err.optString("status").trim()
+            val message = err.optString("message").trim()
+            val reason = err.optJSONArray("details")
+                ?.let { details ->
+                    (0 until details.length())
+                        .asSequence()
+                        .mapNotNull { idx -> details.optJSONObject(idx)?.optString("reason")?.takeIf { it.isNotBlank() } }
+                        .firstOrNull()
+                }
+                .orEmpty()
+            listOfNotNull(
+                reason.takeIf { it.isNotBlank() },
+                status.takeIf { it.isNotBlank() && it != reason },
+                message.takeIf { it.isNotBlank() }?.take(100),
+            ).joinToString(" - ").takeIf { it.isNotBlank() }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun buildHttpDiagnostic(
+        statusCode: Int,
+        rawBody: String,
+        apiKey: String,
+        prefix: String,
+    ): String {
+        val summary = parseGeminiErrorSummary(rawBody)
+            ?: rawBody.replace(Regex("\\s+"), " ").trim().take(80)
+        val raw = if (summary.isNotBlank()) {
+            "$prefix HTTP $statusCode ($summary)"
+        } else {
+            "$prefix HTTP $statusCode"
+        }
+        return sanitizeDiagnosticText(raw, apiKey)
     }
 
     private fun resizeBitmapIfNeeded(
@@ -509,16 +797,124 @@ class MonoAiEngine(
     companion object {
         internal fun buildGenerateContentUrl(): String = GEMINI_REST_ENDPOINT
 
+        fun parseReminderIntent(
+            userMessage: String,
+            nowCalendar: java.util.Calendar = java.util.Calendar.getInstance(),
+        ): ParsedReminderIntent? = ReminderIntentParser.parse(userMessage, nowCalendar)
+
+        internal fun tokenizeForWordStreaming(text: String): List<String> {
+            if (text.isEmpty()) return emptyList()
+            return WORD_TOKEN_REGEX.findAll(text).map { it.value }.toList()
+        }
+
+        internal fun diagnoseApiKeyState(
+            customApiKey: String = "",
+            buildConfigKey: String = BuildConfig.GEMINI_API_KEY,
+        ): String? {
+            val buildKey = buildConfigKey.trim()
+            val override = customApiKey.trim()
+            if (isValidApiKeyValue(buildKey) || isValidApiKeyValue(override)) {
+                return null
+            }
+            return when {
+                buildKey == GEMINI_API_KEY_PLACEHOLDER || override == GEMINI_API_KEY_PLACEHOLDER ->
+                    "KEY_PLACEHOLDER"
+                buildKey.contains("DEFAULT_VALUE", ignoreCase = true) ||
+                    override.contains("DEFAULT_VALUE", ignoreCase = true) ||
+                    buildKey.startsWith("YOUR_", ignoreCase = true) ->
+                    "KEY_PLACEHOLDER"
+                else -> "KEY_EMPTY"
+            }
+        }
+
+        private fun isValidApiKeyValue(value: String): Boolean {
+            return value.isNotEmpty() &&
+                value != GEMINI_API_KEY_PLACEHOLDER &&
+                !value.contains("DEFAULT_VALUE", ignoreCase = true) &&
+                !value.startsWith("YOUR_", ignoreCase = true)
+        }
+
+        internal fun formatExceptionDiagnostic(
+            error: Throwable,
+            apiKey: String = "",
+        ): String {
+            val type = error::class.simpleName.orEmpty().ifBlank { "Exception" }
+            val msg = error.message.orEmpty().replace(Regex("\\s+"), " ").trim().take(80)
+            val raw = if (msg.isNotBlank() && msg != type) "$type: $msg" else type
+            return sanitizeDiagnosticText(raw, apiKey)
+        }
+
+        internal fun sanitizeDiagnosticText(
+            raw: String,
+            apiKey: String = "",
+        ): String {
+            var cleaned = raw.replace(Regex("\\s+"), " ").trim()
+            if (apiKey.isNotEmpty()) {
+                cleaned = cleaned.replace(apiKey, "***")
+            }
+            cleaned = cleaned.replace(REDACTED_KEY_REGEX, "***")
+            return cleaned.take(220)
+        }
+
+        internal fun selectPreferredGenerateContentModels(
+            listModelsJson: String,
+            excludeModels: Set<String> = emptySet(),
+        ): List<String> {
+            return try {
+                val excluded = excludeModels.map { it.removePrefix("models/") }.toSet()
+                val unsupportedTokens = listOf(
+                    "embedding", "aqa", "imagen", "veo", "tts", "audio",
+                    "robotics", "computer-use", "lyria", "music", "whisper", "med",
+                )
+                val modelsArray = JSONObject(listModelsJson).optJSONArray("models")
+                    ?: return emptyList()
+                val candidates = mutableListOf<String>()
+                for (i in 0 until modelsArray.length()) {
+                    val obj = modelsArray.optJSONObject(i) ?: continue
+                    val methods = obj.optJSONArray("supportedGenerationMethods") ?: continue
+                    var supportsGenerateContent = false
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            supportsGenerateContent = true
+                            break
+                        }
+                    }
+                    if (!supportsGenerateContent) continue
+                    val shortName = obj.optString("name").removePrefix("models/").trim()
+                    if (shortName.isEmpty() || shortName in excluded) continue
+                    val lower = shortName.lowercase()
+                    if (!lower.startsWith("gemini-")) continue
+                    if (unsupportedTokens.any { token -> token in lower }) continue
+                    candidates.add(shortName)
+                }
+                candidates.distinct().sortedBy { name ->
+                    val lower = name.lowercase()
+                    when {
+                        lower == GEMINI_REST_MODEL -> 0
+                        lower == GEMINI_REST_FALLBACK_MODEL -> 1
+                        "flash-lite" in lower && "preview" !in lower -> 2
+                        "flash" in lower && "preview" !in lower -> 3
+                        "flash-lite" in lower -> 4
+                        "flash" in lower -> 5
+                        "pro" in lower && "preview" !in lower -> 6
+                        else -> 7
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
         internal fun resolveConfiguredGeminiApiKey(
             customApiKey: String = "",
             buildConfigKey: String = BuildConfig.GEMINI_API_KEY,
         ): String {
             val buildKey = buildConfigKey.trim()
-            if (buildKey.isNotEmpty() && buildKey != GEMINI_API_KEY_PLACEHOLDER) {
+            if (isValidApiKeyValue(buildKey)) {
                 return buildKey
             }
             val override = customApiKey.trim()
-            return if (override.isNotEmpty() && override != GEMINI_API_KEY_PLACEHOLDER) {
+            return if (isValidApiKeyValue(override)) {
                 override
             } else {
                 ""

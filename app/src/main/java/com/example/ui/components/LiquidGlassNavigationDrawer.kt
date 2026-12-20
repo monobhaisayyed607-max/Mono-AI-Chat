@@ -194,22 +194,44 @@ fun LiquidGlassNavigationDrawer(
         dragOffsetX = if (next <= 0f) next else next * 0.12f
     }
 
-    val filteredSessions = remember(sessions, searchQuery) {
+    val matchedSessionSnippets = remember(sessions, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) {
-            sessions
+            sessions.map { it to null }
         } else {
-            sessions.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    it.preview.contains(q, ignoreCase = true)
+            sessions.mapNotNull { session ->
+                val titleMatches = session.title.contains(q, ignoreCase = true)
+                val previewMatches = session.preview.contains(q, ignoreCase = true)
+                val matchingMessages = session.messages.filter {
+                    it.text.contains(q, ignoreCase = true)
+                }
+                if (!titleMatches && !previewMatches && matchingMessages.isEmpty()) {
+                    null
+                } else {
+                    val snippet = if (matchingMessages.isNotEmpty()) {
+                        val firstHit = matchingMessages.first()
+                        val idx = firstHit.text.indexOf(q, ignoreCase = true).coerceAtLeast(0)
+                        val start = (idx - 22).coerceAtLeast(0)
+                        val end = (idx + q.length + 42).coerceAtMost(firstHit.text.length)
+                        val prefix = if (start > 0) "…" else ""
+                        val suffix = if (end < firstHit.text.length) "…" else ""
+                        val speaker = if (firstHit.isUser) "You" else "AI"
+                        val body = firstHit.text.substring(start, end).replace('\n', ' ').trim()
+                        val countTag = if (matchingMessages.size > 1) " (${matchingMessages.size} matches)" else ""
+                        "$speaker: $prefix$body$suffix$countTag"
+                    } else {
+                        null
+                    }
+                    session to snippet
+                }
             }
         }
     }
-    val pinnedSessions = remember(filteredSessions) {
-        filteredSessions.filter { it.isPinned }
+    val pinnedSessions = remember(matchedSessionSnippets) {
+        matchedSessionSnippets.filter { it.first.isPinned }
     }
-    val recentSessions = remember(filteredSessions) {
-        filteredSessions.filterNot { it.isPinned }
+    val recentSessions = remember(matchedSessionSnippets) {
+        matchedSessionSnippets.filterNot { it.first.isPinned }
     }
     val hasExportableMessages = remember(messages) {
         messages.any { it.text.isNotBlank() && !it.isStreaming }
@@ -371,7 +393,7 @@ fun LiquidGlassNavigationDrawer(
                             onValueChange = { searchQuery = it },
                             placeholder = {
                                 Text(
-                                    text = "Search pinned & recent chats…",
+                                    text = "Search titles & message history…",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -699,11 +721,12 @@ fun LiquidGlassNavigationDrawer(
                         }
                         items(
                             items = pinnedSessions,
-                            key = { "pinned_${it.id}" },
-                        ) { session ->
+                            key = { "pinned_${it.first.id}" },
+                        ) { (session, matchSnippet) ->
                             DrawerChatHistoryRow(
                                 session = session,
                                 isActive = session.id == activeSessionId,
+                                matchSnippet = matchSnippet,
                                 onSelect = {
                                     onSelectSession(session.id)
                                     onDismiss()
@@ -748,11 +771,12 @@ fun LiquidGlassNavigationDrawer(
                     } else {
                         items(
                             items = recentSessions,
-                            key = { "recent_${it.id}" },
-                        ) { session ->
+                            key = { "recent_${it.first.id}" },
+                        ) { (session, matchSnippet) ->
                             DrawerChatHistoryRow(
                                 session = session,
                                 isActive = session.id == activeSessionId,
+                                matchSnippet = matchSnippet,
                                 onSelect = {
                                     onSelectSession(session.id)
                                     onDismiss()
@@ -1011,6 +1035,7 @@ private fun DrawerNavRow(
 private fun DrawerChatHistoryRow(
     session: ChatSession,
     isActive: Boolean,
+    matchSnippet: String? = null,
     onSelect: () -> Unit,
     onTogglePin: () -> Unit,
     onOpenActions: () -> Unit,
@@ -1069,10 +1094,10 @@ private fun DrawerChatHistoryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = session.preview,
+                    text = matchSnippet ?: session.preview,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    color = if (matchSnippet != null) glass.orbPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (matchSnippet != null) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

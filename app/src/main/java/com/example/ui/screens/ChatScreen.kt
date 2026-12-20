@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -14,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,9 +36,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +51,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,6 +65,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -78,19 +84,30 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -110,6 +127,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -129,11 +147,13 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.ai.AttachedDocument
 import com.example.data.ChatMode
+import com.example.data.QuickChipItem
 import com.example.data.VoiceLanguage
 import com.example.ui.AssistantStatus
 import com.example.ui.ChatMessage
 import com.example.ui.MonoUiState
 import com.example.ui.components.AuroraLiquidBackdrop
+import com.example.ui.components.CustomizeQuickChipsDialog
 import com.example.ui.components.LiquidGlassIconButton
 import com.example.ui.components.LiquidGlassMarkdownText
 import com.example.ui.components.LiquidGlassPressableSurface
@@ -144,6 +164,9 @@ import com.example.ui.components.MonoAttachmentSheet
 import com.example.ui.components.MonoLiquidLogo
 import com.example.ui.components.MonoMobileRepairGlassCard
 import com.example.ui.components.MonoOrbVisualizer
+import com.example.ui.components.ReactiveAudioWaveformVisualizer
+import com.example.ui.components.WaveformMode
+import com.example.ui.components.iconForQuickChipKey
 import com.example.ui.components.scrollDepthEffect
 import com.example.ui.components.shouldShowMonoMobileRepairCard
 import com.example.ui.theme.LocalMonoGlassTokens
@@ -188,6 +211,10 @@ private val STARTER_PROMPTS = listOf(
 fun ChatScreen(
     uiState: MonoUiState,
     onSendMessage: (String, Bitmap?, AttachedDocument?) -> Unit,
+    onRegenerateMessage: (String) -> Unit = {},
+    onEditUserMessage: (String, String) -> Unit = { _, _ -> },
+    onSaveCustomQuickChips: (List<QuickChipItem>) -> Unit = {},
+    onResetCustomQuickChips: () -> Unit = {},
     onSetPendingPhoto: (Bitmap?) -> Unit,
     onOpenCamera: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -199,6 +226,7 @@ fun ChatScreen(
     onSpeakMessage: (String) -> Unit,
     onClearChat: () -> Unit,
     onSetChatMode: (ChatMode) -> Unit,
+    onSelectVoiceLanguage: (VoiceLanguage) -> Unit = {},
     onSaveReplyToLibrary: (String) -> Unit,
     onOpenMenu: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -213,6 +241,8 @@ fun ChatScreen(
     val pendingPhoto = uiState.pendingPhoto
     var pendingDocument by remember { mutableStateOf<AttachedDocument?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showCustomizeChipsDialog by remember { mutableStateOf(false) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var chatUnlockedForSession by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -230,6 +260,27 @@ fun ChatScreen(
             onStartVoiceInput()
         } else {
             onPermissionDenied(deniedMessage)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) {
+            onPermissionDenied("Allow notifications so reminders can alert you on time.")
+        }
+    }
+
+    LaunchedEffect(uiState.bannerMessage) {
+        val banner = uiState.bannerMessage.orEmpty()
+        if (banner.startsWith("Reminder set:") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasNotifPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasNotifPerm) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -366,6 +417,8 @@ fun ChatScreen(
                     onTextChange = { inputText = it },
                     chatMode = uiState.workspace.chatMode,
                     onSetChatMode = onSetChatMode,
+                    selectedLanguage = uiState.settings.voiceLanguage,
+                    onSelectVoiceLanguage = onSelectVoiceLanguage,
                     pendingPhoto = pendingPhoto,
                     onRemovePhoto = { onSetPendingPhoto(null) },
                     pendingDocument = pendingDocument,
@@ -375,6 +428,11 @@ fun ChatScreen(
                     audioEnergy = uiState.audioEnergy,
                     onOpenAttachSheet = { showAttachSheet = true },
                     onSend = submitCurrentInput,
+                    quickChips = uiState.settings.customQuickChips,
+                    onQuickSuggestionClick = { prompt ->
+                        onSendMessage(prompt, null, null)
+                    },
+                    onCustomizeQuickChips = { showCustomizeChipsDialog = true },
                     onMicClick = handleMicClick,
                     onStopSpeaking = onStopSpeaking,
                 )
@@ -628,6 +686,7 @@ fun ChatScreen(
                             }
                         }
                     } else {
+                        val animatedBubbleIds = remember { mutableSetOf<String>() }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -638,14 +697,21 @@ fun ChatScreen(
                                 items = uiState.messages,
                                 key = { it.id },
                             ) { message ->
+                                val shouldAnimateEntrance = remember(message.id) {
+                                    animatedBubbleIds.add(message.id)
+                                }
                                 ChatBubbleItem(
                                     message = message,
+                                    animateEntrance = shouldAnimateEntrance,
                                     onSpeak = { onSpeakMessage(message.text) },
                                     onSaveToLibrary = { onSaveReplyToLibrary(message.text) },
+                                    onRegenerate = { onRegenerateMessage(message.id) },
+                                    onEditRequest = { editingMessage = message },
                                     modifier = Modifier
                                         .animateItem(
-                                            fadeInSpec = tween(220),
-                                            placementSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+                                            fadeInSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+                                            placementSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                                            fadeOutSpec = tween(durationMillis = 160),
                                         )
                                         .scrollDepthEffect(listState = listState, itemKey = message.id),
                                 )
@@ -684,6 +750,32 @@ fun ChatScreen(
             },
             onOpenSettings = onOpenSettings,
         )
+
+        editingMessage?.let { target ->
+            EditMessageDialog(
+                initialText = target.text,
+                onDismiss = { editingMessage = null },
+                onConfirmSend = { updatedText ->
+                    editingMessage = null
+                    onEditUserMessage(target.id, updatedText)
+                },
+            )
+        }
+
+        if (showCustomizeChipsDialog) {
+            CustomizeQuickChipsDialog(
+                chips = uiState.settings.customQuickChips,
+                onDismiss = { showCustomizeChipsDialog = false },
+                onSave = { updated ->
+                    onSaveCustomQuickChips(updated)
+                    showCustomizeChipsDialog = false
+                },
+                onResetDefaults = {
+                    onResetCustomQuickChips()
+                    showCustomizeChipsDialog = false
+                },
+            )
+        }
     }
 }
 
@@ -831,11 +923,15 @@ private fun MonoFloatingTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatBubbleItem(
     message: ChatMessage,
+    animateEntrance: Boolean,
     onSpeak: () -> Unit,
     onSaveToLibrary: () -> Unit,
+    onRegenerate: () -> Unit = {},
+    onEditRequest: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -844,43 +940,109 @@ private fun ChatBubbleItem(
     val scope = rememberCoroutineScope()
     var copiedRecently by remember(message.id) { mutableStateOf(false) }
     var savedToLibrary by remember(message.id) { mutableStateOf(false) }
+    var showContextMenu by remember(message.id) { mutableStateOf(false) }
+    val copiedToastText = stringResource(R.string.toast_message_copied)
 
-    val entranceProgress = remember(message.id) { Animatable(0f) }
-    LaunchedEffect(message.id) {
-        entranceProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+    val shareMessageText: () -> Unit = {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, if (message.isUser) "Mono AI Prompt" else "Mono AI Reply")
+            putExtra(Intent.EXTRA_TEXT, message.text)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Share message"))
+    }
+
+    val copyMessageToClipboard: () -> Unit = {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText(
+                if (message.isUser) "Mono AI Message" else "Mono AI Reply",
+                message.text,
+            ),
         )
+        Toast.makeText(context, copiedToastText, Toast.LENGTH_SHORT).show()
+        copiedRecently = true
+        scope.launch {
+            delay(1800)
+            copiedRecently = false
+        }
+    }
+
+    val motionProgress = remember(message.id) {
+        Animatable(if (animateEntrance) 0f else 1f)
+    }
+    val opacityProgress = remember(message.id) {
+        Animatable(if (animateEntrance) 0f else 1f)
+    }
+    LaunchedEffect(message.id, animateEntrance) {
+        if (animateEntrance && motionProgress.value < 1f) {
+            launch {
+                opacityProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 190),
+                )
+            }
+            launch {
+                motionProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 340f),
+                )
+            }
+        }
+    }
+
+    val pivot = if (message.isUser) {
+        TransformOrigin(pivotFractionX = 1f, pivotFractionY = 1f)
+    } else {
+        TransformOrigin(pivotFractionX = 0f, pivotFractionY = 1f)
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                val p = entranceProgress.value
-                alpha = p.coerceIn(0f, 1f)
-                translationY = (1f - p) * 20.dp.toPx()
-                val s = 0.94f + p * 0.06f
+                val p = motionProgress.value
+                val remaining = 1f - p
+                alpha = opacityProgress.value.coerceIn(0f, 1f)
+                transformOrigin = pivot
+                translationX = remaining * (if (message.isUser) 24.dp.toPx() else -22.dp.toPx())
+                translationY = remaining * 26.dp.toPx()
+                val s = 0.88f + p * 0.12f
                 scaleX = s
                 scaleY = s
+                rotationX = remaining * 6f
+                cameraDistance = 14f * density
             },
         horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start,
     ) {
         if (message.isUser) {
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp),
-                elevation = 12.dp,
-                customFillBrush = Brush.linearGradient(
-                    colors = listOf(
-                        glass.userBubbleStart,
-                        glass.userBubbleEnd,
+            Box {
+                LiquidGlassSurface(
+                    shape = RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp),
+                    elevation = 12.dp,
+                    customFillBrush = Brush.linearGradient(
+                        colors = listOf(
+                            glass.userBubbleStart,
+                            glass.userBubbleEnd,
+                        ),
                     ),
-                ),
-                customBorderColor = glass.specularHighlight.copy(alpha = 0.80f),
-                customShadowColor = glass.orbPrimary,
-                modifier = Modifier.widthIn(max = 314.dp),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    customBorderColor = glass.specularHighlight.copy(alpha = 0.80f),
+                    customShadowColor = glass.orbPrimary,
+                    modifier = Modifier
+                        .widthIn(max = 314.dp)
+                        .clip(RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp))
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                if (message.text.isNotBlank()) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    showContextMenu = true
+                                }
+                            },
+                        )
+                        .testTag("user_bubble_${message.id}"),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     if (message.attachedImage != null) {
                         Image(
                             bitmap = message.attachedImage.asImageBitmap(),
@@ -932,6 +1094,33 @@ private fun ChatBubbleItem(
                     )
                 }
             }
+
+                BubbleContextMenu(
+                    expanded = showContextMenu,
+                    onDismiss = { showContextMenu = false },
+                    isUserBubble = true,
+                    showAssistantActions = false,
+                    onCopy = {
+                        showContextMenu = false
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        copyMessageToClipboard()
+                    },
+                    onShare = {
+                        showContextMenu = false
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        shareMessageText()
+                    },
+                    onEdit = {
+                        showContextMenu = false
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onEditRequest()
+                    },
+                    onRegenerate = {},
+                    onSpeak = {},
+                    onSave = {},
+                    testTag = "chat_bubble_menu_${message.id}",
+                )
+            }
         } else {
                     val customFill = if (message.isError) {
                         Brush.verticalGradient(
@@ -949,21 +1138,34 @@ private fun ChatBubbleItem(
                         glass.specularHighlight
                     }
 
-                    LiquidGlassSurface(
-                        shape = RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp),
-                        elevation = 12.dp,
-                        customFillBrush = customFill,
-                        customBorderColor = customBorder,
-                        customShadowColor = if (message.isError) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            glass.orbSecondary
-                        },
-                        modifier = Modifier.widthIn(max = 340.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 6.dp),
+                    Box {
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp),
+                            elevation = 12.dp,
+                            customFillBrush = customFill,
+                            customBorderColor = customBorder,
+                            customShadowColor = if (message.isError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                glass.orbSecondary
+                            },
+                            modifier = Modifier
+                                .widthIn(max = 340.dp)
+                                .clip(RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        if (message.text.isNotBlank() && !message.isStreaming) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            showContextMenu = true
+                                        }
+                                    },
+                                )
+                                .testTag("assistant_bubble_${message.id}"),
                         ) {
+                            Column(
+                                modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 6.dp),
+                            ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     modifier = Modifier
@@ -1047,16 +1249,7 @@ private fun ChatBubbleItem(
                             IconButton(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                        as ClipboardManager
-                                    clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("Mono AI Reply", message.text),
-                                    )
-                                    copiedRecently = true
-                                    scope.launch {
-                                        delay(1800)
-                                        copiedRecently = false
-                                    }
+                                    copyMessageToClipboard()
                                 },
                                 modifier = Modifier.testTag("copy_reply_button"),
                             ) {
@@ -1114,14 +1307,257 @@ private fun ChatBubbleItem(
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
+
+                            IconButton(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onRegenerate()
+                                },
+                                modifier = Modifier.testTag("regenerate_reply_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = stringResource(R.string.bubble_menu_regenerate),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    } else if (message.isError && !message.isStreaming) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onRegenerate()
+                                },
+                                modifier = Modifier.testTag("retry_reply_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = stringResource(R.string.bubble_menu_regenerate),
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     } else {
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
-            }
+                }
+
+                        BubbleContextMenu(
+                            expanded = showContextMenu,
+                            onDismiss = { showContextMenu = false },
+                            isUserBubble = false,
+                            showAssistantActions = !message.isError && !message.isStreaming && message.text.isNotBlank(),
+                            onCopy = {
+                                showContextMenu = false
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                copyMessageToClipboard()
+                            },
+                            onShare = {
+                                showContextMenu = false
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                shareMessageText()
+                            },
+                            onEdit = {},
+                            onRegenerate = {
+                                showContextMenu = false
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onRegenerate()
+                            },
+                            onSpeak = {
+                                showContextMenu = false
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onSpeak()
+                            },
+                            onSave = {
+                                showContextMenu = false
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onSaveToLibrary()
+                                savedToLibrary = true
+                            },
+                            testTag = "chat_bubble_menu_${message.id}",
+                        )
+                    }
         }
     }
+}
+
+@Composable
+private fun BubbleContextMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    isUserBubble: Boolean,
+    showAssistantActions: Boolean,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onEdit: () -> Unit,
+    onRegenerate: () -> Unit,
+    onSpeak: () -> Unit,
+    onSave: () -> Unit,
+    testTag: String,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        shadowElevation = 14.dp,
+        modifier = Modifier.testTag(testTag),
+    ) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.bubble_menu_copy),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            onClick = onCopy,
+            modifier = Modifier.testTag("bubble_menu_copy"),
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.bubble_menu_share),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            onClick = onShare,
+            modifier = Modifier.testTag("bubble_menu_share"),
+        )
+        if (isUserBubble) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.bubble_menu_edit),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = onEdit,
+                modifier = Modifier.testTag("bubble_menu_edit"),
+            )
+        }
+        if (showAssistantActions) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.bubble_menu_regenerate),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = onRegenerate,
+                modifier = Modifier.testTag("bubble_menu_regenerate"),
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.bubble_menu_speak),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = onSpeak,
+                modifier = Modifier.testTag("bubble_menu_speak"),
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.bubble_menu_save),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.BookmarkAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = onSave,
+                modifier = Modifier.testTag("bubble_menu_save"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditMessageDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirmSend: (String) -> Unit,
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.edit_message_title)) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                maxLines = 6,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_message_input"),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val clean = draft.trim()
+                    if (clean.isNotEmpty()) onConfirmSend(clean)
+                },
+                enabled = draft.isNotBlank(),
+                modifier = Modifier.testTag("edit_message_send_button"),
+            ) {
+                Text(stringResource(R.string.edit_message_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.edit_message_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -1130,6 +1566,8 @@ private fun MonoFloatingLiquidDock(
     onTextChange: (String) -> Unit,
     chatMode: ChatMode,
     onSetChatMode: (ChatMode) -> Unit,
+    selectedLanguage: VoiceLanguage,
+    onSelectVoiceLanguage: (VoiceLanguage) -> Unit,
     pendingPhoto: Bitmap?,
     onRemovePhoto: () -> Unit,
     pendingDocument: AttachedDocument?,
@@ -1139,11 +1577,15 @@ private fun MonoFloatingLiquidDock(
     audioEnergy: Float,
     onOpenAttachSheet: () -> Unit,
     onSend: () -> Unit,
+    quickChips: List<QuickChipItem>,
+    onQuickSuggestionClick: (String) -> Unit,
+    onCustomizeQuickChips: () -> Unit,
     onMicClick: () -> Unit,
     onStopSpeaking: () -> Unit,
 ) {
     val glass = LocalMonoGlassTokens.current
     val view = LocalView.current
+    var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "dock_wave_pulse")
     val wavePhase by infiniteTransition.animateFloat(
@@ -1309,45 +1751,133 @@ private fun MonoFloatingLiquidDock(
                                 shape = CircleShape,
                             ),
                     )
+                    val activeLangLabel = when (selectedLanguage) {
+                        VoiceLanguage.HINDI -> stringResource(R.string.lang_short_hindi)
+                        VoiceLanguage.HINGLISH -> stringResource(R.string.lang_short_hinglish)
+                        VoiceLanguage.ENGLISH -> stringResource(R.string.lang_short_english)
+                    }
                     Text(
-                        text = if (isListening) "Listening in Hinglish & Hindi…" else "Speaking response aloud…",
+                        text = if (isListening) {
+                            "Listening in $activeLangLabel…"
+                        } else {
+                            "Speaking in $activeLangLabel…"
+                        },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
-                    // Live interactive frequency waveform bars
-                    Canvas(modifier = Modifier.size(72.dp, 24.dp)) {
-                        val barCount = 7
-                        val barWidth = size.width / (barCount * 1.8f)
-                        val gap = (size.width - barCount * barWidth) / (barCount - 1)
-                        val activeEnergy = audioEnergy.coerceIn(0.15f, 1f)
-
-                        for (i in 0 until barCount) {
-                            val freqFactor = 0.3f + 0.7f * sin(wavePhase * 1.5f + i * 0.9f)
-                            val heightFrac = (0.25f + freqFactor * activeEnergy * 0.75f).coerceIn(0.15f, 0.98f)
-                            val h = size.height * heightFrac
-                            val left = i * (barWidth + gap)
-                            val top = (size.height - h) / 2f
-                            drawRoundRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(actionPrimary, actionSecondary),
-                                ),
-                                topLeft = Offset(left, top),
-                                size = Size(barWidth, h),
-                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-                            )
-                        }
-                    }
+                    // Live reactive real-time audio waveform visualizer
+                    ReactiveAudioWaveformVisualizer(
+                        energy = audioEnergy,
+                        mode = if (isListening) WaveformMode.LISTENING else WaveformMode.SPEAKING,
+                        barCount = 13,
+                        showRibbons = true,
+                        showAmbientGlow = true,
+                        modifier = Modifier
+                            .size(width = 112.dp, height = 34.dp)
+                            .testTag("dock_reactive_waveform"),
+                    )
                 }
             }
         }
 
-        // "Chat" / "Task" pill switcher above the floating input dock
-        ChatTaskPillSwitcher(
-            selectedMode = chatMode,
-            onSelectMode = onSetChatMode,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
+        // Expandable quick voice language selector above the Chat/Task row
+        AnimatedVisibility(
+            visible = showLanguagePicker,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.94f),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f),
+        ) {
+            val hindiLabel = stringResource(R.string.lang_short_hindi)
+            val hinglishLabel = stringResource(R.string.lang_short_hinglish)
+            val englishLabel = stringResource(R.string.lang_short_english)
+            val languageOptions = remember(hindiLabel, hinglishLabel, englishLabel) {
+                listOf(
+                    LiquidGlassSegmentOption(
+                        value = VoiceLanguage.HINDI,
+                        label = hindiLabel,
+                        testTag = "dock_lang_hindi",
+                    ),
+                    LiquidGlassSegmentOption(
+                        value = VoiceLanguage.HINGLISH,
+                        label = hinglishLabel,
+                        testTag = "dock_lang_hinglish",
+                    ),
+                    LiquidGlassSegmentOption(
+                        value = VoiceLanguage.ENGLISH,
+                        label = englishLabel,
+                        testTag = "dock_lang_english",
+                    ),
+                )
+            }
+
+            LiquidGlassSegmentedCapsule(
+                options = languageOptions,
+                selectedValue = selectedLanguage,
+                onSelect = { lang ->
+                    onSelectVoiceLanguage(lang)
+                    showLanguagePicker = false
+                },
+                capsuleHeight = 48.dp,
+                cornerRadius = 24.dp,
+                lensColors = listOf(glass.orbPrimary, glass.orbSecondary),
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .testTag("dock_language_selector_capsule"),
+            )
+        }
+
+        // "Chat" / "Task" pill switcher + quick voice language chip above the floating input dock
+        Row(
+            modifier = Modifier
+                .padding(bottom = 8.dp)
+                .widthIn(max = 720.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChatTaskPillSwitcher(
+                selectedMode = chatMode,
+                onSelectMode = onSetChatMode,
+            )
+
+            QuickVoiceLanguageChip(
+                selectedLanguage = selectedLanguage,
+                expanded = showLanguagePicker,
+                onClick = { showLanguagePicker = !showLanguagePicker },
+            )
+        }
+
+        // Horizontally scrolling quick suggestion chips directly above the chat input bar
+        AnimatedVisibility(
+            visible = !isListening && !isSpeaking,
+            enter = fadeIn(animationSpec = tween(220)) + scaleIn(
+                initialScale = 0.96f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+            ),
+            exit = fadeOut(animationSpec = tween(160)) + scaleOut(
+                targetScale = 0.96f,
+                animationSpec = tween(160),
+            ),
+        ) {
+            QuickSuggestionChipsRow(
+                chips = quickChips,
+                onChipClick = { prompt ->
+                    showLanguagePicker = false
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onQuickSuggestionClick(prompt)
+                },
+                onCustomizeClick = {
+                    showLanguagePicker = false
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onCustomizeQuickChips()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(bottom = 8.dp),
+            )
+        }
 
         // Chunky curved 3D Liquid Glass floating pill dock
         LiquidGlassSurface(
@@ -1536,6 +2066,120 @@ private fun MonoFloatingLiquidDock(
 }
 
 @Composable
+private fun QuickSuggestionChipsRow(
+    chips: List<QuickChipItem>,
+    onChipClick: (String) -> Unit,
+    onCustomizeClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val glass = LocalMonoGlassTokens.current
+
+    LazyRow(
+        modifier = modifier.testTag("quick_suggestions_row"),
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items(
+            items = chips,
+            key = { it.id },
+        ) { chip ->
+            val tintIndex = chips.indexOf(chip) % 4
+            val chipAccent = when (tintIndex) {
+                0 -> glass.orbPrimary
+                1 -> glass.orbSecondary
+                2 -> glass.orbTertiary
+                else -> glass.orbCoral
+            }
+
+            LiquidGlassPressableSurface(
+                onClick = { onChipClick(chip.prompt) },
+                shape = CircleShape,
+                elevation = 8.dp,
+                customShadowColor = chipAccent,
+                customBorderColor = glass.specularHighlight.copy(
+                    alpha = if (glass.isDark) 0.42f else 0.85f,
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("quick_chip_${chip.id}"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(start = 10.dp, end = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .background(
+                                color = chipAccent.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
+                                shape = CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = iconForQuickChipKey(chip.iconKey),
+                            contentDescription = null,
+                            tint = chipAccent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = chip.label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        item(key = "customize_quick_chips") {
+            LiquidGlassPressableSurface(
+                onClick = onCustomizeClick,
+                shape = CircleShape,
+                elevation = 6.dp,
+                customBorderColor = glass.orbSecondary.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("quick_chips_customize_button"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = stringResource(R.string.customize_chips_title),
+                        tint = glass.orbSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.customize_chips_action),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatTaskPillSwitcher(
     selectedMode: ChatMode,
     onSelectMode: (ChatMode) -> Unit,
@@ -1566,8 +2210,60 @@ private fun ChatTaskPillSwitcher(
         capsuleHeight = 48.dp,
         cornerRadius = 26.dp,
         lensColors = listOf(glass.capsuleLensStart, glass.capsuleLensMid),
-        modifier = modifier.width(236.dp),
+        modifier = modifier.width(204.dp),
     )
+}
+
+@Composable
+private fun QuickVoiceLanguageChip(
+    selectedLanguage: VoiceLanguage,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val glass = LocalMonoGlassTokens.current
+    val label = when (selectedLanguage) {
+        VoiceLanguage.HINDI -> stringResource(R.string.lang_short_hindi)
+        VoiceLanguage.HINGLISH -> stringResource(R.string.lang_short_hinglish)
+        VoiceLanguage.ENGLISH -> stringResource(R.string.lang_short_english)
+    }
+
+    LiquidGlassPressableSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(26.dp),
+        elevation = 10.dp,
+        isHighlighted = expanded,
+        customBorderColor = if (expanded) {
+            glass.orbSecondary.copy(alpha = 0.85f)
+        } else {
+            glass.specularHighlight.copy(alpha = if (glass.isDark) 0.45f else 0.85f)
+        },
+        modifier = modifier
+            .height(48.dp)
+            .testTag("dock_language_chip"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Translate,
+                contentDescription = stringResource(R.string.action_switch_voice_language),
+                tint = if (expanded) glass.orbSecondary else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
 }
 
 @Composable

@@ -31,7 +31,7 @@ class MonoFeaturesTest {
     @Test
     fun `gemini rest endpoint uses 3_5 flash lite and ignores placeholder key`() = runBlocking {
         assertEquals(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
             MonoAiEngine.buildGenerateContentUrl(),
         )
         assertEquals(
