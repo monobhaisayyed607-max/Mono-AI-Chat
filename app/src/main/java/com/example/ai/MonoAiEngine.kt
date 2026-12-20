@@ -35,10 +35,17 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "MonoAiEngine"
 private const val GEMINI_REST_MODEL = "gemini-3.5-flash-lite"
 private const val GEMINI_REST_FALLBACK_MODEL = "gemini-3.8-flash"
+private val GEMINI_STATIC_FALLBACK_MODELS = listOf(
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.0-flash",
+)
 private const val GEMINI_REST_ENDPOINT =
     "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_REST_MODEL:generateContent"
 private const val GEMINI_LIST_MODELS_ENDPOINT =
-    "https://generativelanguage.googleapis.com/v1beta/models"
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
 private const val GEMINI_API_KEY_PLACEHOLDER = "GEMINI_API_KEY_DEFAULT_VALUE"
 private const val FIREBASE_PRIMARY_MODEL = "gemini-3.5-flash-lite"
 private const val FIREBASE_FALLBACK_MODEL = "gemini-3.8-flash"
@@ -75,9 +82,6 @@ data class AttachedDocument(
 class MonoAiEngine(
     private val appContext: Context? = null,
 ) {
-
-    @Volatile
-    private var discoveredFlashModel: String? = null
 
     private val okHttpClient by lazy {
         OkHttpClient.Builder()
@@ -305,10 +309,12 @@ class MonoAiEngine(
                 text(turn.text)
             }
         }
-        val models = listOf(
+        val models = listOfNotNull(
+            cachedActiveModel,
             FIREBASE_PRIMARY_MODEL,
             FIREBASE_FALLBACK_MODEL,
-        )
+            "gemini-2.5-flash-lite",
+        ).distinct()
         for (modelName in models) {
             var emittedForModel = false
             try {
@@ -330,7 +336,10 @@ class MonoAiEngine(
                         }
                     }
                 }
-                if (emittedForModel) return true
+                if (emittedForModel) {
+                    cachedActiveModel = modelName
+                    return true
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -434,11 +443,6 @@ class MonoAiEngine(
         )
         val payloadBytes = payload.toString().toByteArray(Charsets.UTF_8)
         val jsonMediaType = "application/json".toMediaType()
-        val initialModels = listOfNotNull(
-            discoveredFlashModel,
-            GEMINI_REST_MODEL,
-            GEMINI_REST_FALLBACK_MODEL,
-        ).distinct()
         val triedModels = mutableSetOf<String>()
         val attemptDiagnostics = mutableListOf<String>()
         var lastError: IOException? = null
@@ -500,6 +504,7 @@ class MonoAiEngine(
                     }
 
                     if (emittedFromModel) {
+                        cachedActiveModel = modelName
                         return true
                     }
                     val shortCode = "SSE:$modelName NO_CANDIDATES"
@@ -510,6 +515,7 @@ class MonoAiEngine(
                 throw e
             } catch (e: IOException) {
                 if (emittedFromModel) {
+                    cachedActiveModel = modelName
                     Log.w(TAG, "Gemini SSE stream interrupted after partial output: ${e.message}")
                     return true
                 }
@@ -525,11 +531,7 @@ class MonoAiEngine(
             if (stopDueToNetwork) return false
 
             val restEndpoint =
-                if (modelName == GEMINI_REST_MODEL) {
-                    GEMINI_REST_ENDPOINT
-                } else {
-                    "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
-                }
+                "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
             val restRequest = Request.Builder()
                 .url(restEndpoint)
                 .header("Content-Type", "application/json")
@@ -564,6 +566,7 @@ class MonoAiEngine(
 
                     val fullText = extractTextFromGenerateContentResponse(responseBody)
                     if (fullText.isNotEmpty()) {
+                        cachedActiveModel = modelName
                         onDelta(fullText)
                         return true
                     }
@@ -588,27 +591,41 @@ class MonoAiEngine(
             return false
         }
 
-        // Pass 1: Try primary and fallback Flash models (preferring any previously discovered active model)
-        for (modelName in initialModels) {
-            if (stopDueToNetwork) break
-            if (tryModel(modelName)) {
+        // Fast path: reuse verified cached active model immediately
+        val cachedModel = cachedActiveModel
+        if (!cachedModel.isNullOrBlank()) {
+            if (tryModel(cachedModel)) {
                 return
+            }
+            // Cached model stopped working (e.g. HTTP 404 / deprecated) — clear and re-discover
+            if (sawModelNotFound) {
+                Log.w(TAG, "Cached model $cachedModel returned 404; clearing cache and re-discovering.")
+                cachedActiveModel = null
             }
         }
 
-        // Pass 2: If models returned 404, query ListModels and try the best available generateContent Flash model
-        if (sawModelNotFound && !stopDueToNetwork) {
-            val discoveredCandidates = discoverActiveGenerateContentModels(
+        // Dynamic discovery: query GET /v1beta/models to pick the first active Flash model supporting generateContent
+        if (!stopDueToNetwork) {
+            val discoveredModels = discoverActiveGenerateContentModels(
                 apiKey = apiKey,
                 excludeModels = triedModels,
             )
-            for (candidate in discoveredCandidates.take(3)) {
+            if (discoveredModels.isNotEmpty()) {
+                Log.i(TAG, "ListModels active Flash candidates: ${discoveredModels.take(4)}")
+            }
+            for (candidate in discoveredModels.take(4)) {
                 if (stopDueToNetwork) break
-                Log.i(TAG, "Trying discovered Gemini model from ListModels: $candidate")
                 if (tryModel(candidate)) {
-                    discoveredFlashModel = candidate
                     return
                 }
+            }
+        }
+
+        // Safety fallback: try known active Flash model IDs if ListModels was unavailable or exhausted
+        for (fallbackModel in GEMINI_STATIC_FALLBACK_MODELS) {
+            if (stopDueToNetwork) break
+            if (tryModel(fallbackModel)) {
+                return
             }
         }
 
@@ -795,7 +812,13 @@ class MonoAiEngine(
     }
 
     companion object {
-        internal fun buildGenerateContentUrl(): String = GEMINI_REST_ENDPOINT
+        @Volatile
+        internal var cachedActiveModel: String? = null
+
+        internal fun buildGenerateContentUrl(): String =
+            cachedActiveModel?.let { model ->
+                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            } ?: GEMINI_REST_ENDPOINT
 
         fun parseReminderIntent(
             userMessage: String,
