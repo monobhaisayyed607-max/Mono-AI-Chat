@@ -133,19 +133,20 @@ fun AssistantOverlay(
 
     // 3D Liquid Glass rise-in & morphing animatables
     val enterProgress = remember { Animatable(0f) }
-    val dockOffsetY = remember { Animatable(1f) }
-    val dockScale = remember { Animatable(0.88f) }
-    val dockTiltX = remember { Animatable(14f) }
+    val edgeFlash = remember { Animatable(0f) }
+    val dockOffsetY = remember { Animatable(1.06f) }
+    val dockScale = remember { Animatable(0.90f) }
+    val dockTiltX = remember { Animatable(12f) }
     val expandProgress = remember { Animatable(0f) }
     val specularSweep = remember { Animatable(-0.6f) }
 
     val activeTranscript = partialTranscript.ifBlank { finalTranscript }
 
     val launchSpringSpec = remember {
-        spring<Float>(dampingRatio = 0.72f, stiffness = 320f)
+        spring<Float>(dampingRatio = 0.78f, stiffness = 280f)
     }
     val reverseSpringSpec = remember {
-        spring<Float>(dampingRatio = 0.80f, stiffness = 360f)
+        spring<Float>(dampingRatio = 0.82f, stiffness = 320f)
     }
 
     LaunchedEffect(Unit) {
@@ -153,7 +154,17 @@ fun AssistantOverlay(
         launch {
             enterProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            )
+        }
+        launch {
+            edgeFlash.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+            )
+            edgeFlash.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
             )
         }
         launch {
@@ -177,7 +188,7 @@ fun AssistantOverlay(
         launch {
             specularSweep.animateTo(
                 targetValue = 1.6f,
-                animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 760, easing = FastOutSlowInEasing),
             )
         }
     }
@@ -193,24 +204,24 @@ fun AssistantOverlay(
                 launch {
                     enterProgress.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing),
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                     )
                 }
                 launch {
                     dockScale.animateTo(
-                        targetValue = 0.88f,
+                        targetValue = 0.90f,
                         animationSpec = reverseSpringSpec,
                     )
                 }
                 launch {
                     dockTiltX.animateTo(
-                        targetValue = 14f,
+                        targetValue = 12f,
                         animationSpec = reverseSpringSpec,
                     )
                 }
                 dockOffsetY.animateTo(
-                    targetValue = 1.05f,
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
+                    targetValue = 1.06f,
+                    animationSpec = reverseSpringSpec,
                 )
                 after()
             }
@@ -230,13 +241,13 @@ fun AssistantOverlay(
                 }
                 launch {
                     dockScale.animateTo(
-                        targetValue = 1.03f,
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        targetValue = 1.06f,
+                        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
                     )
                 }
                 expandProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 290, easing = FastOutSlowInEasing),
                 )
                 callback(payload)
             }
@@ -351,7 +362,8 @@ fun AssistantOverlay(
                 .graphicsLayer {
                     val baseAlpha = enterProgress.value * glowPulse
                     val boost = if (isListening || isProcessing) 0.18f + 0.18f * smoothedRms else 0f
-                    alpha = (baseAlpha * (0.78f + boost) + 0.25f * visualExpand).coerceIn(0f, 1f)
+                    val flashBoost = edgeFlash.value * 0.28f
+                    alpha = (baseAlpha * (0.78f + boost) + flashBoost + 0.22f * visualExpand).coerceIn(0f, 1f)
                 },
         ) {
             if (size.minDimension <= 0f) return@Canvas
@@ -414,9 +426,10 @@ fun AssistantOverlay(
                 center = rightPoolCenter,
             )
 
-            // Crisp full-screen viewport aurora border ring (iPhone side-button style)
-            val outerStroke = (if (isListening) 6.dp else 4.dp).toPx()
-            val innerHalo = (if (isListening) 18.dp else 12.dp).toPx()
+            // Crisp full-screen viewport aurora border ring (iPhone side-button assist flash style)
+            val flashExtraDp = edgeFlash.value * 3.5f
+            val outerStroke = ((if (isListening) 6f else 4f) + flashExtraDp).dp.toPx()
+            val innerHalo = ((if (isListening) 18f else 12f) + flashExtraDp * 2.4f).dp.toPx()
             val screenCorner = 38.dp.toPx()
 
             val outerEdgePath = Path().apply {

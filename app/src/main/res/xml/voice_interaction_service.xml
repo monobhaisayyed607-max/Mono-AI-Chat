@@ -4,4 +4,5 @@
     android:sessionService="com.example.voice.MonoVoiceInteractionSessionService"
     android:settingsActivity="com.example.MainActivity"
     android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="true" />
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />

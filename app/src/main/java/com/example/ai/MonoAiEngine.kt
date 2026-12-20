@@ -241,18 +241,34 @@ class MonoAiEngine(
             diagnostics.add("FB_NOT_INIT")
         }
 
-        // 3. Warm, friendly Hinglish/Hindi/English fallback (errors stay in Logcat only)
-        if (diagnostics.isNotEmpty()) {
-            val diagnosticSummary = sanitizeDiagnosticText(
-                raw = diagnostics.distinct().joinToString(" | "),
+        // 3. Warm, friendly Hinglish/Hindi/English fallback + temporary 1-line error reason
+        val oneLineReason = diagnostics
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .firstOrNull { !it.startsWith("FB_NOT_INIT") }
+            ?.let { primary ->
+                sanitizeDiagnosticText(
+                    raw = primary.replace('\n', ' ').replace('\r', ' '),
+                    apiKey = apiKey,
+                ).take(160)
+            }
+            ?: sanitizeDiagnosticText(
+                raw = diagnostics.distinct().joinToString(" | ").ifBlank { "UNKNOWN_ERROR" },
                 apiKey = apiKey,
-            )
-            Log.e(TAG, "All AI paths failed; showing friendly fallback. Details: $diagnosticSummary")
-        }
+            ).take(160)
+
+        Log.e(
+            TAG,
+            "All AI paths failed; showing friendly fallback. Details: ${
+                sanitizeDiagnosticText(diagnostics.distinct().joinToString(" | "), apiKey)
+            }",
+        )
         emitWordByWord(
             chunk = buildFriendlyFallbackReply(
                 userMessage = userMessage,
                 preferredLanguage = preferredLanguage,
+                diagnosticCode = oneLineReason,
             ),
         ) { token ->
             emit(token)
@@ -421,7 +437,12 @@ class MonoAiEngine(
             }
         }
 
-        return baseMessage
+        val cleanReason = diagnosticCode?.replace('\n', ' ')?.replace('\r', ' ')?.trim().orEmpty()
+        return if (cleanReason.isNotEmpty()) {
+            "$baseMessage\n\n`Error: $cleanReason`"
+        } else {
+            baseMessage
+        }
     }
 
     private suspend fun streamGeminiRestGenerateContent(
@@ -609,6 +630,13 @@ class MonoAiEngine(
             val discoveredModels = discoverActiveGenerateContentModels(
                 apiKey = apiKey,
                 excludeModels = triedModels,
+                onListError = { listErr, isOffline ->
+                    attemptDiagnostics.add(listErr)
+                    lastError = IOException(listErr)
+                    if (isOffline) {
+                        stopDueToNetwork = true
+                    }
+                },
             )
             if (discoveredModels.isNotEmpty()) {
                 Log.i(TAG, "ListModels active Flash candidates: ${discoveredModels.take(4)}")
@@ -642,6 +670,7 @@ class MonoAiEngine(
     private fun discoverActiveGenerateContentModels(
         apiKey: String,
         excludeModels: Set<String>,
+        onListError: (String, Boolean) -> Unit = { _, _ -> },
     ): List<String> {
         return try {
             val request = Request.Builder()
@@ -652,7 +681,14 @@ class MonoAiEngine(
             okHttpClient.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    Log.w(TAG, "ListModels failed: HTTP ${response.code}")
+                    val code = buildHttpDiagnostic(
+                        statusCode = response.code,
+                        rawBody = body,
+                        apiKey = apiKey,
+                        prefix = "LIST_MODELS",
+                    )
+                    Log.w(TAG, "ListModels failed: $code")
+                    onListError(code, false)
                     return@use emptyList()
                 }
                 selectPreferredGenerateContentModels(
@@ -661,7 +697,9 @@ class MonoAiEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "ListModels discovery failed: ${e.message}")
+            val code = "LIST_MODELS ${formatExceptionDiagnostic(e, apiKey)}"
+            Log.w(TAG, "ListModels discovery failed: $code")
+            onListError(code, e is java.net.UnknownHostException)
             emptyList()
         }
     }
