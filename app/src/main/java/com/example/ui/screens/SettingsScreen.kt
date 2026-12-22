@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.app.admin.DevicePolicyManager
 import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
@@ -42,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +64,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.admin.MonoDeviceAdminReceiver
 import com.example.ai.GoogleUserAccount
 import com.example.data.MonoSettings
 import com.example.data.QuickChipItem
@@ -493,6 +504,13 @@ fun SettingsScreen(
                         }
                     }
 
+                    // 3.9. Device Admin Uninstall Protection Card
+                    item(key = "card_device_admin") {
+                        DeviceAdminSettingsCard(
+                            modifier = Modifier.scrollDepthEffect(listState, "card_device_admin"),
+                        )
+                    }
+
                     // 4. App Info & Storage Navigation Card
                     item(key = "card_app_info_storage") {
                         val glass = LocalMonoGlassTokens.current
@@ -850,6 +868,177 @@ private fun GoogleAccountSettingsCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeviceAdminSettingsCard(
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val glass = LocalMonoGlassTokens.current
+    val dpm = remember(context) {
+        context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    }
+    val adminComponent = remember(context) {
+        MonoDeviceAdminReceiver.componentName(context)
+    }
+    val addExplanation = stringResource(R.string.device_admin_description)
+    val labelOn = stringResource(R.string.settings_device_admin_on)
+    val labelOff = stringResource(R.string.settings_device_admin_off)
+
+    var isAdminActive by remember {
+        mutableStateOf(runCatching { dpm.isAdminActive(adminComponent) }.getOrDefault(false))
+    }
+
+    val refreshAdminStatus = remember(dpm, adminComponent) {
+        {
+            isAdminActive = runCatching { dpm.isAdminActive(adminComponent) }.getOrDefault(false)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, refreshAdminStatus) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshAdminStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val addAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        refreshAdminStatus()
+    }
+
+    val toggleDeviceAdmin: () -> Unit = {
+        if (isAdminActive) {
+            runCatching { dpm.removeActiveAdmin(adminComponent) }
+                .onFailure {
+                    Toast.makeText(
+                        context,
+                        "Unable to disable Device Admin right now.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            refreshAdminStatus()
+        } else {
+            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, addExplanation)
+            }
+            runCatching { addAdminLauncher.launch(intent) }
+                .onFailure {
+                    Toast.makeText(
+                        context,
+                        "Device Admin screen is unavailable on this device.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+        }
+    }
+
+    SettingsGlassCard(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = toggleDeviceAdmin)
+                .padding(vertical = 4.dp)
+                .testTag("settings_device_admin_row"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(
+                        brush = if (isAdminActive) {
+                            Brush.linearGradient(listOf(glass.orbPrimary, glass.orbSecondary))
+                        } else {
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                ),
+                            )
+                        },
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Shield,
+                    contentDescription = null,
+                    tint = if (isAdminActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_device_admin_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isAdminActive) {
+                                    glass.orbPrimary.copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                },
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (isAdminActive) {
+                                    glass.orbPrimary.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = if (isAdminActive) labelOn else labelOff,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isAdminActive) glass.orbPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.settings_device_admin_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            LiquidGlassToggleSwitch(
+                checked = isAdminActive,
+                accentColor = glass.orbPrimary,
+                onCheckedChange = { toggleDeviceAdmin() },
+                contentDescription = stringResource(R.string.settings_device_admin_title),
+                modifier = Modifier.testTag("device_admin_switch"),
+            )
         }
     }
 }

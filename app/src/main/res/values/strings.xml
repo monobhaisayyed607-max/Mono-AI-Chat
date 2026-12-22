@@ -140,4 +140,15 @@
     <string name="tasks_test_notification">Test</string>
     <string name="tasks_notification_sent">Test reminder notification sent</string>
     <string name="tasks_notification_permission_needed">Allow notifications so reminders can alert you on time.</string>
+    <string name="device_admin_label">Mono AI Chat Protection</string>
+    <string name="device_admin_description">Helps prevent accidental uninstallation of Mono AI Chat. No data wipe or password policies are requested.</string>
+    <string name="device_admin_disable_warning">Turning off Device Admin removes accidental uninstall protection for Mono AI Chat.</string>
+    <string name="device_admin_enabled_toast">Uninstall protection is now ON</string>
+    <string name="device_admin_disabled_toast">Uninstall protection is now OFF</string>
+    <string name="settings_device_admin_title">Device Admin Protection</string>
+    <string name="settings_device_admin_desc">Prevent accidental uninstallation via Android Device Admin.</string>
+    <string name="settings_device_admin_on">ON</string>
+    <string name="settings_device_admin_off">OFF</string>
+    <string name="settings_device_admin_activate">Enable</string>
+    <string name="settings_device_admin_deactivate">Disable</string>
 </resources>
