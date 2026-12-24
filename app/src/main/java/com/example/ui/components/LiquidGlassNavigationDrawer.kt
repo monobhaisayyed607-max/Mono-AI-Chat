@@ -20,10 +20,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -153,6 +159,7 @@ fun LiquidGlassNavigationDrawer(
     var renameDialogSession by remember { mutableStateOf<ChatSession?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deleteConfirmSession by remember { mutableStateOf<ChatSession?>(null) }
+    val drawerListState = rememberLazyListState()
 
     LaunchedEffect(visible) {
         if (visible) {
@@ -274,8 +281,10 @@ fun LiquidGlassNavigationDrawer(
             )
             .testTag("full_screen_drawer"),
     ) {
-        // Full-screen frosted translucent Liquid Glass backdrop
-        AuroraLiquidBackdrop()
+        // Full-screen frosted translucent Liquid Glass backdrop with scroll parallax
+        AuroraLiquidBackdrop(
+            scrollOffsetPx = { drawerListState.estimatedScrollOffsetPx() },
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -432,7 +441,6 @@ fun LiquidGlassNavigationDrawer(
                 }
 
                 // Scrollable Navigation Rows + Export Card + Pinned/Recent Chat History
-                val listState = rememberLazyListState()
                 val activePrimaryIndex = when (currentRoute) {
                     ROUTE_LIBRARY -> 0
                     ROUTE_TASKS -> 1
@@ -442,10 +450,11 @@ fun LiquidGlassNavigationDrawer(
                 }
 
                 LazyColumn(
-                    state = listState,
+                    state = drawerListState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .liquidOverscrollBounce(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -468,7 +477,8 @@ fun LiquidGlassNavigationDrawer(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .scrollDepthEffect(listState, "primary_nav_group"),
+                                .staggeredGlassReveal(index = 0, revealKey = "primary_nav_group")
+                                .scrollDepthEffect(drawerListState, "primary_nav_group"),
                         ) {
                             if (indicatorAlpha > 0.02f) {
                                 Box(
@@ -567,12 +577,14 @@ fun LiquidGlassNavigationDrawer(
                     // Export Conversation Card (Copy Markdown / Copy Text / Share)
                     item(key = "export_card") {
                         LiquidGlassSurface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(MonoGlassRadii.CompactCard),
                             elevation = 8.dp,
                             customShadowColor = glass.orbSecondary,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp),
+                                .padding(top = 4.dp)
+                                .staggeredGlassReveal(index = 1, revealKey = "export_card")
+                                .scrollDepthEffect(drawerListState, "export_card"),
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -704,6 +716,20 @@ fun LiquidGlassNavigationDrawer(
                         MonoMobileRepairGlassCard(
                             compact = true,
                             testTagPrefix = "drawer_repair_card",
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 2, revealKey = "drawer_repair_quick_access")
+                                .scrollDepthEffect(drawerListState, "drawer_repair_quick_access"),
+                        )
+                    }
+
+                    // Quick Access Card: Mono Launcher v1.0.0.1 GitHub Release
+                    item(key = "drawer_launcher_quick_access") {
+                        MonoLauncherGlassCard(
+                            compact = true,
+                            testTagPrefix = "drawer_launcher_card",
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 3, revealKey = "drawer_launcher_quick_access")
+                                .scrollDepthEffect(drawerListState, "drawer_launcher_quick_access"),
                         )
                     }
 
@@ -723,6 +749,7 @@ fun LiquidGlassNavigationDrawer(
                             items = pinnedSessions,
                             key = { "pinned_${it.first.id}" },
                         ) { (session, matchSnippet) ->
+                            val rowKey = "pinned_${session.id}"
                             DrawerChatHistoryRow(
                                 session = session,
                                 isActive = session.id == activeSessionId,
@@ -733,6 +760,9 @@ fun LiquidGlassNavigationDrawer(
                                 },
                                 onTogglePin = { onTogglePinSession(session.id) },
                                 onOpenActions = { actionSheetSession = session },
+                                modifier = Modifier
+                                    .staggeredGlassReveal(index = 2, revealKey = rowKey)
+                                    .scrollDepthEffect(drawerListState, rowKey),
                             )
                         }
                     }
@@ -773,6 +803,7 @@ fun LiquidGlassNavigationDrawer(
                             items = recentSessions,
                             key = { "recent_${it.first.id}" },
                         ) { (session, matchSnippet) ->
+                            val rowKey = "recent_${session.id}"
                             DrawerChatHistoryRow(
                                 session = session,
                                 isActive = session.id == activeSessionId,
@@ -783,6 +814,9 @@ fun LiquidGlassNavigationDrawer(
                                 },
                                 onTogglePin = { onTogglePinSession(session.id) },
                                 onOpenActions = { actionSheetSession = session },
+                                modifier = Modifier
+                                    .staggeredGlassReveal(index = 3, revealKey = rowKey)
+                                    .scrollDepthEffect(drawerListState, rowKey),
                             )
                         }
                     }
@@ -1039,11 +1073,18 @@ private fun DrawerChatHistoryRow(
     onSelect: () -> Unit,
     onTogglePin: () -> Unit,
     onOpenActions: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val glass = LocalMonoGlassTokens.current
+    val glowConfig = LocalGlassGlowConfig.current
     val view = LocalView.current
+    val rippleScope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    var touchOffset by remember { mutableStateOf<Offset?>(null) }
+    var rippleOrigin by remember { mutableStateOf(Offset.Zero) }
+    val rippleProgress = remember { Animatable(0f) }
+
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.96f else 1f,
         animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
@@ -1055,7 +1096,8 @@ private fun DrawerChatHistoryRow(
         elevation = if (isActive) 8.dp else 4.dp,
         isHighlighted = isActive,
         customShadowColor = if (isActive) glass.orbPrimary else glass.ambientShadow,
-        modifier = Modifier
+        touchLightOffset = { touchOffset },
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .graphicsLayer {
@@ -1063,9 +1105,60 @@ private fun DrawerChatHistoryRow(
                 scaleY = scale
             }
             .clip(RoundedCornerShape(18.dp))
+            .pointerInput(session.id, glowConfig.enabled) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    touchOffset = down.position
+                    rippleOrigin = down.position
+                    if (glowConfig.enabled) {
+                        rippleScope.launch {
+                            rippleProgress.snapTo(0f)
+                            rippleProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    }
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val pt = ev.changes.firstOrNull { it.id == down.id }
+                        if (pt == null || !pt.pressed) break
+                        touchOffset = pt.position
+                    }
+                    touchOffset = null
+                }
+            }
+            .drawWithContent {
+                drawContent()
+                val p = rippleProgress.value
+                if (glowConfig.enabled && p > 0f && p < 1f) {
+                    val alpha = ((1f - p) * 0.36f).coerceIn(0f, 1f)
+                    val radius = (size.maxDimension * (0.14f + 0.86f * p)).coerceAtLeast(1f)
+                    val center = if (rippleOrigin == Offset.Zero) {
+                        Offset(size.width / 2f, size.height / 2f)
+                    } else {
+                        rippleOrigin
+                    }
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to glass.specularHighlight.copy(alpha = alpha * 0.55f),
+                                0.32f to glass.orbSecondary.copy(alpha = alpha * 0.80f),
+                                0.65f to glass.orbPrimary.copy(alpha = alpha * 0.54f),
+                                0.90f to glass.orbTertiary.copy(alpha = alpha * 0.32f),
+                                1.0f to Color.Transparent,
+                            ),
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+            }
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = ripple(),
+                indication = null,
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     onSelect()

@@ -82,7 +82,11 @@ import com.example.ui.components.LiquidGlassSegmentOption
 import com.example.ui.components.LiquidGlassSegmentedCapsule
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.LiquidGlassToggleSwitch
+import com.example.ui.components.MonoGlassRadii
+import com.example.ui.components.estimatedScrollOffsetPx
+import com.example.ui.components.liquidOverscrollBounce
 import com.example.ui.components.scrollDepthEffect
+import com.example.ui.components.staggeredGlassReveal
 import com.example.ui.theme.LocalMonoGlassTokens
 
 @Composable
@@ -111,7 +115,9 @@ fun SettingsScreen(
     Box(
         modifier = modifier.fillMaxSize(),
     ) {
-        AuroraLiquidBackdrop()
+        AuroraLiquidBackdrop(
+            scrollOffsetPx = { listState.estimatedScrollOffsetPx() },
+        )
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
@@ -175,7 +181,8 @@ fun SettingsScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 720.dp),
+                        .widthIn(max = 720.dp)
+                        .liquidOverscrollBounce(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
@@ -186,7 +193,9 @@ fun SettingsScreen(
                             isAuthLoading = isAuthLoading,
                             onSignIn = onSignInWithGoogle,
                             onSignOut = onSignOutGoogle,
-                            modifier = Modifier.scrollDepthEffect(listState, "card_google_auth"),
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 0, revealKey = "card_google_auth")
+                                .scrollDepthEffect(listState, "card_google_auth"),
                         )
                     }
 
@@ -194,7 +203,9 @@ fun SettingsScreen(
                     item(key = "card_appearance") {
                         val glass = LocalMonoGlassTokens.current
                         SettingsGlassCard(
-                            modifier = Modifier.scrollDepthEffect(listState, "card_appearance"),
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 1, revealKey = "card_appearance")
+                                .scrollDepthEffect(listState, "card_appearance"),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -258,7 +269,9 @@ fun SettingsScreen(
                     item(key = "card_language") {
                         val glass = LocalMonoGlassTokens.current
                         SettingsGlassCard(
-                            modifier = Modifier.scrollDepthEffect(listState, "card_language"),
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 2, revealKey = "card_language")
+                                .scrollDepthEffect(listState, "card_language"),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -315,7 +328,9 @@ fun SettingsScreen(
                     item(key = "card_voice") {
                         val glass = LocalMonoGlassTokens.current
                         SettingsGlassCard(
-                            modifier = Modifier.scrollDepthEffect(listState, "card_voice"),
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 3, revealKey = "card_voice")
+                                .scrollDepthEffect(listState, "card_voice"),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -385,7 +400,9 @@ fun SettingsScreen(
                     item(key = "card_glow_on_touch") {
                         val glass = LocalMonoGlassTokens.current
                         SettingsGlassCard(
-                            modifier = Modifier.scrollDepthEffect(listState, "card_glow_on_touch"),
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 4, revealKey = "card_glow_on_touch")
+                                .scrollDepthEffect(listState, "card_glow_on_touch"),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -458,11 +475,12 @@ fun SettingsScreen(
                         val chipCount = settings.customQuickChips.size
                         LiquidGlassPressableSurface(
                             onClick = { showCustomizeChipsDialog = true },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(MonoGlassRadii.Card),
                             elevation = 10.dp,
                             customShadowColor = glass.orbSecondary,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .staggeredGlassReveal(index = 5, revealKey = "card_quick_chips")
                                 .scrollDepthEffect(listState, "card_quick_chips")
                                 .testTag("settings_quick_chips_row"),
                         ) {
@@ -507,7 +525,9 @@ fun SettingsScreen(
                     // 3.9. Device Admin Uninstall Protection Card
                     item(key = "card_device_admin") {
                         DeviceAdminSettingsCard(
-                            modifier = Modifier.scrollDepthEffect(listState, "card_device_admin"),
+                            modifier = Modifier
+                                .staggeredGlassReveal(index = 6, revealKey = "card_device_admin")
+                                .scrollDepthEffect(listState, "card_device_admin"),
                         )
                     }
 
@@ -516,11 +536,12 @@ fun SettingsScreen(
                         val glass = LocalMonoGlassTokens.current
                         LiquidGlassPressableSurface(
                             onClick = onOpenStorage,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(MonoGlassRadii.Card),
                             elevation = 10.dp,
                             customShadowColor = glass.orbPrimary,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .staggeredGlassReveal(index = 6, revealKey = "card_app_info_storage")
                                 .scrollDepthEffect(listState, "card_app_info_storage")
                                 .testTag("settings_app_info_row"),
                         ) {
@@ -567,11 +588,12 @@ fun SettingsScreen(
                         val glass = LocalMonoGlassTokens.current
                         LiquidGlassPressableSurface(
                             onClick = onOpenAbout,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(MonoGlassRadii.Card),
                             elevation = 10.dp,
                             customShadowColor = glass.orbSecondary,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .staggeredGlassReveal(index = 6, revealKey = "card_about")
                                 .scrollDepthEffect(listState, "card_about")
                                 .testTag("settings_about_row"),
                         ) {
@@ -1048,10 +1070,12 @@ private fun SettingsGlassCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val glass = LocalMonoGlassTokens.current
     LiquidGlassSurface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        elevation = 10.dp,
+        shape = RoundedCornerShape(MonoGlassRadii.Card),
+        elevation = 12.dp,
+        customBorderColor = glass.specularHighlight.copy(alpha = if (glass.isDark) 0.42f else 0.88f),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             content()

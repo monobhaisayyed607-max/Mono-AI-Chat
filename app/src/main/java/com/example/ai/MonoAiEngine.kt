@@ -95,7 +95,7 @@ class MonoAiEngine(
         preferredLanguage: VoiceLanguage,
         extraContextInstructions: String = "",
     ): String = buildString {
-        appendLine("You are Mono AI Chat (App Version v1.0.0.0), a warm, smart, and helpful Google Gemini-powered Indian AI assistant crafted by Developer Mono Sayyed.")
+        appendLine("You are Mono AI Chat (App Version v1.2.0.0), a warm, smart, and helpful Google Gemini-powered Indian AI assistant crafted by Developer Mono Sayyed.")
         appendLine("Respond intelligently, accurately, and thoroughly to every user question—including train routes, maps and locations, travel tips, coding, explanations, daily help, and casual chat.")
         appendLine("Greet warmly (e.g. \"Assalamualaikum!\") when starting a new conversation or replying to greetings.")
         appendLine("Naturally match the user's language and style across Hinglish (Hindi + English in Latin script), Hindi (Devanagari), and English. When uncertain, prefer ${preferredLanguage.promptHint}.")

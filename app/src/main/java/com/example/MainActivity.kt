@@ -34,6 +34,7 @@ import com.example.ui.AssistantStatus
 import com.example.ui.MonoViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.example.ui.components.LiquidGlassNavigationDrawer
+import com.example.ui.components.ProvideGlassLightVector
 import com.example.ui.screens.AboutAppScreen
 import com.example.ui.screens.CameraScreen
 import com.example.ui.screens.ChatScreen
@@ -159,6 +160,10 @@ fun MonoAiApp(
     }
 
     MonoAiTheme(darkTheme = isDarkTheme) {
+        ProvideGlassLightVector(
+            glowOnTouchEnabled = uiState.settings.glowOnTouchEnabled,
+            glowIntensityMode = uiState.settings.glowIntensityMode,
+        ) {
         Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
                 navController = navController,
@@ -415,6 +420,7 @@ fun MonoAiApp(
                     navigateBackToChat()
                 },
             )
+        }
         }
     }
 }

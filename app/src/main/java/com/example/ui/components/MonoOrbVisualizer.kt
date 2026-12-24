@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -16,6 +18,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,19 +42,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -60,13 +72,17 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.AssistantStatus
 import com.example.ui.theme.LocalMonoGlassTokens
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
 private const val PARTICLE_COUNT = 60
 private const val SHOCKWAVE_COUNT = 4
+private const val ORB_SPECTRUM_BAR_COUNT = 15
 private const val TWO_PI = (2.0 * PI).toFloat()
 
 private class OrbParticle(
@@ -164,11 +180,26 @@ fun MonoOrbVisualizer(
     modifier: Modifier = Modifier,
 ) {
     val glass = LocalMonoGlassTokens.current
+    val lightState = LocalGlassLightVector.current
+    val glowConfig = LocalGlassGlowConfig.current
+    val view = LocalView.current
+    val rippleScope = rememberCoroutineScope()
     val orbBlue = glass.orbPrimary
     val orbCyan = glass.orbSecondary
     val orbPurple = glass.orbTertiary
     val orbCoral = glass.orbCoral
     val orbCoreTint = glass.orbCoreTint
+
+    var isOrbPressed by remember { mutableStateOf(false) }
+    var orbTouchOffset by remember { mutableStateOf<Offset?>(null) }
+    var orbRippleOrigin by remember { mutableStateOf(Offset.Zero) }
+    val orbRipple = remember { Animatable(0f) }
+
+    val orbPressScale by animateFloatAsState(
+        targetValue = if (isOrbPressed) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
+        label = "orb_press_scale",
+    )
 
     val infiniteTransition = rememberInfiniteTransition(label = "mono_orb_anim")
     val phase by infiniteTransition.animateFloat(
@@ -213,6 +244,12 @@ fun MonoOrbVisualizer(
         label = "energy_spring",
     )
 
+    val listeningBlend by animateFloatAsState(
+        targetValue = if (status == AssistantStatus.LISTENING) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "listening_waveform_blend",
+    )
+
     val accentColor by animateColorAsState(
         targetValue = when (status) {
             AssistantStatus.IDLE -> orbBlue
@@ -231,6 +268,15 @@ fun MonoOrbVisualizer(
         }
     }
     val shockwaves = remember { List(SHOCKWAVE_COUNT) { ShockwaveRing() } }
+    // Pre-allocated buffers for the 120Hz inner audio frequency spectrum (zero GC allocations)
+    val freqEnvelope = remember { FloatArray(ORB_SPECTRUM_BAR_COUNT) { 0.12f } }
+    val freqDisplayBars = remember { FloatArray(ORB_SPECTRUM_BAR_COUNT) { 0.12f } }
+    val freqPhaseState = remember { floatArrayOf(0f) }
+    val orbClipPath = remember { Path() }
+    val ribbonUpperPath = remember { Path() }
+    val ribbonLowerPath = remember { Path() }
+    val wavePrimaryPath = remember { Path() }
+    val waveSecondaryPath = remember { Path() }
     var frameTick by remember { mutableLongStateOf(0L) }
 
     val latestStatus by rememberUpdatedState(status)
@@ -241,6 +287,7 @@ fun MonoOrbVisualizer(
         var prevEnergy = 0f
         var smoothedEnergy = 0f
         var lastShockwaveTimeMs = 0L
+        var spectrumShiftAccum = 0f
 
         while (true) {
             withFrameNanos { frameNanos ->
@@ -253,11 +300,53 @@ fun MonoOrbVisualizer(
 
                 val activeStatus = latestStatus
                 val rawEnergy = latestEnergy
-                val lerpRate = if (rawEnergy > smoothedEnergy) 16f else 7f
+                val lerpRate = if (rawEnergy > smoothedEnergy) 18f else 7.2f
                 smoothedEnergy += (rawEnergy - smoothedEnergy) * (lerpRate * dt).coerceAtMost(1f)
 
                 val energyDelta = rawEnergy - prevEnergy
                 prevEnergy = rawEnergy
+
+                // Update rolling center-outward audio frequency spectrum for live LISTENING feedback
+                val isListeningNow = activeStatus == AssistantStatus.LISTENING
+                val specSpeed = if (isListeningNow) 7.4f + smoothedEnergy * 5.2f else 2.4f
+                freqPhaseState[0] = (freqPhaseState[0] + dt * specSpeed) % (200f * PI.toFloat())
+                val sp = freqPhaseState[0]
+
+                spectrumShiftAccum += dt
+                val shiftStep = if (isListeningNow) 0.034f else 0.085f
+                if (spectrumShiftAccum >= shiftStep) {
+                    spectrumShiftAccum = 0f
+                    val mid = ORB_SPECTRUM_BAR_COUNT / 2
+                    for (i in 0 until mid) {
+                        freqEnvelope[i] = freqEnvelope[i + 1]
+                    }
+                    for (i in ORB_SPECTRUM_BAR_COUNT - 1 downTo mid + 1) {
+                        freqEnvelope[i] = freqEnvelope[i - 1]
+                    }
+                    val harmonicFlutter = 0.68f + 0.32f * abs(sin(sp * 1.85f + smoothedEnergy * 3.6f))
+                    freqEnvelope[mid] = if (isListeningNow) {
+                        (smoothedEnergy * harmonicFlutter + 0.14f).coerceIn(0.14f, 1f)
+                    } else {
+                        0.10f + 0.06f * abs(sin(sp))
+                    }
+                }
+
+                val centerIdx = (ORB_SPECTRUM_BAR_COUNT - 1) / 2f
+                val maxIdxDist = centerIdx.coerceAtLeast(1f)
+                val barLerp = (dt * 19f).coerceIn(0f, 1f)
+                for (i in 0 until ORB_SPECTRUM_BAR_COUNT) {
+                    val normDist = abs(i - centerIdx) / maxIdxDist
+                    // Smooth bell dome matches the circular 3D orb interior
+                    val domeWeight = (1f - normDist.pow(1.48f) * 0.72f).coerceIn(0.26f, 1f)
+                    val targetBar = if (isListeningNow) {
+                        val bandWave = 0.48f + 0.52f * abs(sin(sp * (1.1f + (i % 3) * 0.22f) + i * 0.74f))
+                        val combined = freqEnvelope[i] * 0.64f + smoothedEnergy * bandWave * 0.46f + 0.08f
+                        (combined * domeWeight).coerceIn(0.10f, 1f)
+                    } else {
+                        ((0.10f + 0.06f * sin(sp + i * 0.55f)) * domeWeight).coerceIn(0.06f, 0.24f)
+                    }
+                    freqDisplayBars[i] += (targetBar - freqDisplayBars[i]) * barLerp
+                }
 
                 val nowMs = frameNanos / 1_000_000L
                 val isVocalActive = activeStatus == AssistantStatus.LISTENING ||
@@ -319,7 +408,39 @@ fun MonoOrbVisualizer(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier.size(orbSize + 36.dp),
+            modifier = Modifier
+                .size(orbSize + 36.dp)
+                .graphicsLayer {
+                    scaleX = orbPressScale
+                    scaleY = orbPressScale
+                }
+                .pointerInput(glowConfig.enabled) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        isOrbPressed = true
+                        orbTouchOffset = down.position
+                        orbRippleOrigin = down.position
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        if (glowConfig.enabled) {
+                            rippleScope.launch {
+                                orbRipple.snapTo(0f)
+                                orbRipple.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+                                )
+                            }
+                        }
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pointer = event.changes.firstOrNull { it.id == down.id }
+                            if (pointer == null || !pointer.pressed) break
+                            orbTouchOffset = pointer.position
+                        }
+                        isOrbPressed = false
+                        orbTouchOffset = null
+                    }
+                }
+                .testTag("mono_orb_visualizer"),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -427,27 +548,48 @@ fun MonoOrbVisualizer(
                     )
                 }
 
-                // 3D Liquid Glass Core Sphere with multi-color refraction
+                // Compute dynamic light center from both gentle device tilt & live touch drag
+                val light = lightState.value
+                val liveTouch = orbTouchOffset
+                val specOffsetX = if (liveTouch != null) {
+                    (((liveTouch.x - center.x) / activeRadius.coerceAtLeast(1f)) * 0.42f + light.x * 0.28f)
+                        .coerceIn(-0.62f, 0.62f)
+                } else {
+                    (light.x * 0.45f).coerceIn(-0.55f, 0.55f)
+                }
+                val specOffsetY = if (liveTouch != null) {
+                    (((liveTouch.y - center.y) / activeRadius.coerceAtLeast(1f)) * 0.42f + light.y * 0.28f)
+                        .coerceIn(-0.62f, 0.62f)
+                } else {
+                    (light.y * 0.45f).coerceIn(-0.55f, 0.55f)
+                }
+                val highlightCenter = Offset(
+                    x = center.x + activeRadius * specOffsetX,
+                    y = center.y + activeRadius * specOffsetY,
+                )
+
+                // 3D Liquid Glass Core Sphere with multi-color refraction shifting with tilt & touch
                 val sphereGradient = if (glass.isDark) {
                     Brush.radialGradient(
                         colors = listOf(
-                            orbPurple.copy(alpha = 0.42f + animatedEnergy * 0.18f),
-                            orbBlue.copy(alpha = 0.46f + animatedEnergy * 0.18f),
+                            Color.White.copy(alpha = 0.22f + animatedEnergy * 0.10f),
+                            orbPurple.copy(alpha = 0.44f + animatedEnergy * 0.18f),
+                            orbBlue.copy(alpha = 0.48f + animatedEnergy * 0.18f),
                             orbCoreTint.copy(alpha = 0.94f),
                         ),
-                        center = center - Offset(activeRadius * 0.28f, activeRadius * 0.28f),
-                        radius = activeRadius * 1.25f,
+                        center = highlightCenter,
+                        radius = activeRadius * 1.28f,
                     )
                 } else {
                     Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.96f),
-                            orbCyan.copy(alpha = 0.20f + animatedEnergy * 0.14f),
+                            Color.White.copy(alpha = 0.98f),
+                            orbCyan.copy(alpha = 0.22f + animatedEnergy * 0.14f),
                             orbPurple.copy(alpha = 0.24f + animatedEnergy * 0.14f),
                             orbCoral.copy(alpha = 0.14f + animatedEnergy * 0.10f),
                         ),
-                        center = center - Offset(activeRadius * 0.30f, activeRadius * 0.30f),
-                        radius = activeRadius * 1.35f,
+                        center = highlightCenter,
+                        radius = activeRadius * 1.38f,
                     )
                 }
                 drawCircle(
@@ -456,17 +598,81 @@ fun MonoOrbVisualizer(
                     center = center,
                 )
 
-                // Crisp 3D glass rim
+                // Crisp glossy inner crescent highlight tracking tilt/touch angle
                 drawCircle(
-                    color = if (glass.isDark) {
-                        orbCyan.copy(alpha = 0.42f)
-                    } else {
-                        Color.White.copy(alpha = 0.94f)
-                    },
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (glass.isDark) 0.40f else 0.72f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(
+                            x = center.x + activeRadius * (specOffsetX * 0.85f),
+                            y = center.y + activeRadius * (specOffsetY * 0.85f),
+                        ),
+                        radius = activeRadius * 0.56f,
+                    ),
+                    radius = activeRadius * 0.94f,
+                    center = center,
+                )
+
+                // Crisp 3D glass rim with directional top-left specular brilliance
+                drawCircle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (glass.isDark) 0.72f else 0.98f),
+                            orbCyan.copy(alpha = if (glass.isDark) 0.42f else 0.52f),
+                            orbPurple.copy(alpha = if (glass.isDark) 0.30f else 0.34f),
+                        ),
+                        start = Offset(center.x - activeRadius, center.y - activeRadius),
+                        end = Offset(center.x + activeRadius, center.y + activeRadius),
+                    ),
                     radius = activeRadius,
                     center = center,
-                    style = Stroke(width = 1.6.dp.toPx()),
+                    style = Stroke(width = 1.65.dp.toPx()),
                 )
+
+                // Expanding multi-color aurora touch ripple wave on orb press
+                val rip = orbRipple.value
+                if (glowConfig.enabled && rip > 0f && rip < 1f) {
+                    val intensityScale = when (glowConfig.intensityMode) {
+                        com.example.data.GlowIntensityMode.REALISTIC -> 1.25f
+                        com.example.data.GlowIntensityMode.NATURAL -> 1.0f
+                        com.example.data.GlowIntensityMode.SOFT -> 0.65f
+                    }
+                    val ripAlpha = ((1f - rip) * 0.65f * intensityScale).coerceIn(0f, 1f)
+                    val ripRadius = (activeRadius * 0.25f + activeRadius * 1.15f * rip).coerceAtLeast(1f)
+                    val ripCenter = if (orbRippleOrigin == Offset.Zero) center else orbRippleOrigin
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = ripAlpha * 0.45f),
+                                0.35f to orbCyan.copy(alpha = ripAlpha * 0.68f),
+                                0.65f to orbPurple.copy(alpha = ripAlpha * 0.48f),
+                                0.88f to orbCoral.copy(alpha = ripAlpha * 0.32f),
+                                1.0f to Color.Transparent,
+                            ),
+                            center = ripCenter,
+                            radius = ripRadius,
+                        ),
+                        radius = ripRadius,
+                        center = ripCenter,
+                    )
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(
+                                orbCyan.copy(alpha = ripAlpha * 0.85f),
+                                orbBlue.copy(alpha = ripAlpha * 0.80f),
+                                orbPurple.copy(alpha = ripAlpha * 0.85f),
+                                orbCoral.copy(alpha = ripAlpha * 0.72f),
+                                orbCyan.copy(alpha = ripAlpha * 0.85f),
+                            ),
+                            center = ripCenter,
+                        ),
+                        radius = ripRadius * 0.94f,
+                        center = ripCenter,
+                        style = Stroke(width = (2.2f * (1f - rip * 0.5f)).dp.toPx()),
+                    )
+                }
 
                 // Rotating multi-color orbital neon arcs (blue -> cyan -> purple -> coral)
                 val arcRadius = activeRadius * 1.13f
@@ -506,51 +712,199 @@ fun MonoOrbVisualizer(
                     style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round),
                 )
 
-                // Inner dual-harmonic multi-color waveform inside the orb
-                val waveWidth = activeRadius * 1.38f
-                val startX = center.x - waveWidth / 2f
-                val steps = 40
-                val amplitude = when (status) {
-                    AssistantStatus.IDLE -> activeRadius * 0.08f
-                    AssistantStatus.LISTENING -> activeRadius * (0.14f + animatedEnergy * 0.38f)
-                    AssistantStatus.PROCESSING -> activeRadius * 0.22f
-                    AssistantStatus.THINKING -> activeRadius * 0.17f
-                    AssistantStatus.SPEAKING -> activeRadius * (0.16f + animatedEnergy * 0.36f)
-                }
+                // Inner waveforms clipped cleanly inside the glowing 3D glass sphere
+                orbClipPath.reset()
+                orbClipPath.addOval(
+                    Rect(
+                        left = center.x - activeRadius * 0.94f,
+                        top = center.y - activeRadius * 0.94f,
+                        right = center.x + activeRadius * 0.94f,
+                        bottom = center.y + activeRadius * 0.94f,
+                    ),
+                )
 
-                val pathPrimary = Path()
-                val pathSecondary = Path()
-                for (i in 0..steps) {
-                    val t = i / steps.toFloat()
-                    val x = startX + waveWidth * t
-                    val envelope = sin(t * PI).toFloat()
-                    val freqMult = if (status == AssistantStatus.SPEAKING) 3.8f else 2.4f
-                    val y1 = center.y + sin(t * PI * freqMult + phase * 2f).toFloat() * amplitude * envelope
-                    val y2 = center.y + cos(t * PI * (freqMult * 0.85f) - phase * 2.2f).toFloat() * (amplitude * 0.65f) * envelope
-                    if (i == 0) {
-                        pathPrimary.moveTo(x, y1)
-                        pathSecondary.moveTo(x, y2)
-                    } else {
-                        pathPrimary.lineTo(x, y1)
-                        pathSecondary.lineTo(x, y2)
+                clipPath(orbClipPath) {
+                    val waveWidth = activeRadius * 1.48f
+                    val startX = center.x - waveWidth / 2f
+
+                    val multiWaveBrush = Brush.horizontalGradient(
+                        colors = listOf(orbBlue, orbCyan, orbPurple, orbCoral, orbCyan),
+                        startX = startX,
+                        endX = startX + waveWidth,
+                    )
+
+                    // Smooth harmonic wave ribbons (always visible; cross-faded cleanly with spectrum bars)
+                    val ribbonAlpha = (1f - listeningBlend * 0.35f).coerceIn(0.45f, 1f)
+                    val steps = 42
+                    val amplitude = when (status) {
+                        AssistantStatus.IDLE -> activeRadius * 0.08f
+                        AssistantStatus.LISTENING -> activeRadius * (0.14f + animatedEnergy * 0.38f)
+                        AssistantStatus.PROCESSING -> activeRadius * 0.22f
+                        AssistantStatus.THINKING -> activeRadius * 0.17f
+                        AssistantStatus.SPEAKING -> activeRadius * (0.16f + animatedEnergy * 0.36f)
+                    }
+
+                    wavePrimaryPath.reset()
+                    waveSecondaryPath.reset()
+                    for (i in 0..steps) {
+                        val t = i / steps.toFloat()
+                        val x = startX + waveWidth * t
+                        val envelope = sin(t * PI).toFloat()
+                        val freqMult = when (status) {
+                            AssistantStatus.SPEAKING -> 3.8f
+                            AssistantStatus.LISTENING -> 3.2f
+                            else -> 2.4f
+                        }
+                        val y1 = center.y + sin(t * PI * freqMult + phase * 2f).toFloat() * amplitude * envelope
+                        val y2 = center.y + cos(t * PI * (freqMult * 0.85f) - phase * 2.2f).toFloat() * (amplitude * 0.68f) * envelope
+                        if (i == 0) {
+                            wavePrimaryPath.moveTo(x, y1)
+                            waveSecondaryPath.moveTo(x, y2)
+                        } else {
+                            wavePrimaryPath.lineTo(x, y1)
+                            waveSecondaryPath.lineTo(x, y2)
+                        }
+                    }
+
+                    // Soft luminous under-glow behind primary waveform
+                    drawPath(
+                        path = wavePrimaryPath,
+                        brush = multiWaveBrush,
+                        alpha = (0.28f + animatedEnergy * 0.22f) * ribbonAlpha,
+                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    drawPath(
+                        path = waveSecondaryPath,
+                        color = orbPurple.copy(alpha = 0.62f * ribbonAlpha),
+                        style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    drawPath(
+                        path = wavePrimaryPath,
+                        brush = multiWaveBrush,
+                        alpha = ribbonAlpha,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                    )
+
+                    // Live animated multi-color audio frequency spectrum bars for LISTENING state
+                    if (listeningBlend > 0.01f) {
+                        val specWidth = activeRadius * 1.46f
+                        val specStartX = center.x - specWidth / 2f
+                        val slotW = specWidth / ORB_SPECTRUM_BAR_COUNT
+                        val barW = (slotW * 0.56f).coerceIn(2.6.dp.toPx(), 6.2.dp.toPx())
+                        val minBarH = 5.dp.toPx()
+                        val maxBarH = activeRadius * 1.24f
+
+                        // Delicate glowing center baseline filament
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    orbCyan.copy(alpha = 0.45f * listeningBlend),
+                                    Color.White.copy(alpha = 0.65f * listeningBlend),
+                                    orbPurple.copy(alpha = 0.45f * listeningBlend),
+                                    Color.Transparent,
+                                ),
+                                startX = specStartX,
+                                endX = specStartX + specWidth,
+                            ),
+                            start = Offset(specStartX, center.y),
+                            end = Offset(specStartX + specWidth, center.y),
+                            strokeWidth = 1.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+
+                        // Mirrored smooth frequency envelope aurora ribbons
+                        ribbonUpperPath.reset()
+                        ribbonLowerPath.reset()
+                        for (i in 0 until ORB_SPECTRUM_BAR_COUNT) {
+                            val x = specStartX + slotW * i + slotW / 2f
+                            val halfH = (minBarH + (maxBarH - minBarH) * freqDisplayBars[i]) * 0.50f * listeningBlend
+                            val yTop = center.y - halfH
+                            val yBot = center.y + halfH
+                            if (i == 0) {
+                                ribbonUpperPath.moveTo(x, yTop)
+                                ribbonLowerPath.moveTo(x, yBot)
+                            } else {
+                                val prevX = specStartX + slotW * (i - 1) + slotW / 2f
+                                val prevHalf = (minBarH + (maxBarH - minBarH) * freqDisplayBars[i - 1]) * 0.50f * listeningBlend
+                                val midX = (prevX + x) / 2f
+                                ribbonUpperPath.quadraticTo(prevX, center.y - prevHalf, midX, (center.y - prevHalf + yTop) / 2f)
+                                ribbonLowerPath.quadraticTo(prevX, center.y + prevHalf, midX, (center.y + prevHalf + yBot) / 2f)
+                            }
+                        }
+                        val envBrush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                orbBlue.copy(alpha = 0.52f * listeningBlend),
+                                orbCyan.copy(alpha = 0.72f * listeningBlend),
+                                orbPurple.copy(alpha = 0.65f * listeningBlend),
+                                orbCoral.copy(alpha = 0.56f * listeningBlend),
+                                Color.Transparent,
+                            ),
+                            startX = specStartX,
+                            endX = specStartX + specWidth,
+                        )
+                        drawPath(
+                            path = ribbonUpperPath,
+                            brush = envBrush,
+                            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                        drawPath(
+                            path = ribbonLowerPath,
+                            brush = envBrush,
+                            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+                        )
+
+                        // Rounded multi-color frequency pill bars (blue -> cyan -> purple -> coral -> pink)
+                        val barPalette = arrayOf(orbBlue, orbCyan, orbPurple, orbCoral, glass.auroraPink)
+                        for (i in 0 until ORB_SPECTRUM_BAR_COUNT) {
+                            val frac = freqDisplayBars[i].coerceIn(0f, 1f)
+                            val barH = ((minBarH + (maxBarH - minBarH) * frac) * listeningBlend)
+                                .coerceAtLeast(minBarH * listeningBlend)
+                            val x = specStartX + slotW * i + (slotW - barW) / 2f
+                            val y = center.y - barH / 2f
+                            val c1 = barPalette[i % barPalette.size]
+                            val c2 = barPalette[(i + 1) % barPalette.size]
+                            val barAlpha = ((0.76f + frac * 0.24f) * listeningBlend).coerceIn(0f, 1f)
+
+                            // Soft glow halo per active bar
+                            if (frac > 0.30f) {
+                                drawRoundRect(
+                                    color = c1.copy(alpha = barAlpha * 0.24f),
+                                    topLeft = Offset(x - barW * 0.35f, y - 2.dp.toPx()),
+                                    size = Size(barW * 1.7f, barH + 4.dp.toPx()),
+                                    cornerRadius = CornerRadius(barW, barW),
+                                )
+                            }
+
+                            drawRoundRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        c1.copy(alpha = barAlpha),
+                                        c2.copy(alpha = barAlpha * 0.92f),
+                                        c1.copy(alpha = barAlpha),
+                                    ),
+                                    startY = y,
+                                    endY = y + barH,
+                                ),
+                                topLeft = Offset(x, y),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                            )
+
+                            // Crisp white specular peak glint on active frequency crests
+                            if (frac > 0.32f) {
+                                val tipR = (barW * 0.30f).coerceAtLeast(1f)
+                                val tipAlpha = (((frac - 0.28f) * 0.95f) * listeningBlend).coerceIn(0f, 0.85f)
+                                drawCircle(
+                                    color = Color.White.copy(alpha = tipAlpha),
+                                    radius = tipR,
+                                    center = Offset(x + barW / 2f, y + barW * 0.45f),
+                                )
+                            }
+                        }
                     }
                 }
-
-                val multiWaveBrush = Brush.horizontalGradient(
-                    colors = listOf(orbBlue, orbCyan, orbPurple, orbCoral),
-                    startX = startX,
-                    endX = startX + waveWidth,
-                )
-                drawPath(
-                    path = pathSecondary,
-                    color = orbPurple.copy(alpha = 0.65f),
-                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
-                )
-                drawPath(
-                    path = pathPrimary,
-                    brush = multiWaveBrush,
-                    style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round),
-                )
             }
         }
 

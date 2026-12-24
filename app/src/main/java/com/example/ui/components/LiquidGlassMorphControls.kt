@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -10,6 +11,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,12 +48,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -60,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -108,7 +115,10 @@ fun <T> LiquidGlassSegmentedCapsule(
     if (options.isEmpty()) return
 
     val glass = LocalMonoGlassTokens.current
+    val lightState = LocalGlassLightVector.current
+    val glowConfig = LocalGlassGlowConfig.current
     val view = LocalView.current
+    val rippleScope = rememberCoroutineScope()
     val selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
 
     var previousIndex by remember { mutableIntStateOf(selectedIndex) }
@@ -190,44 +200,51 @@ fun <T> LiquidGlassSegmentedCapsule(
                     .background(brush = Brush.linearGradient(colors = activeColors))
                     .drawBehind {
                         val cr = (cornerRadius - 4.dp).coerceAtLeast(14.dp).toPx()
+                        val light = lightState.value
+                        val normX = ((light.x + 1f) * 0.5f).coerceIn(0.10f, 0.90f)
+                        val normY = ((light.y + 1f) * 0.5f).coerceIn(0.10f, 0.90f)
+
                         // Upper curved glass sheen inside droplet
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.54f),
+                                    Color.White.copy(alpha = 0.56f),
                                     Color.White.copy(alpha = 0.14f),
                                     Color.Transparent,
                                 ),
                                 startY = 0f,
-                                endY = size.height * 0.52f,
+                                endY = size.height * 0.54f,
                             ),
                             topLeft = Offset(2.dp.toPx(), 1.5.dp.toPx()),
                             size = Size(
                                 width = (size.width - 4.dp.toPx()).coerceAtLeast(0f),
-                                height = (size.height * 0.52f).coerceAtLeast(0f),
+                                height = (size.height * 0.54f).coerceAtLeast(0f),
                             ),
                             cornerRadius = CornerRadius(cr, cr),
                         )
-                        // Radial internal crystal refraction glow
+                        // Tilt-reactive internal crystal refraction glow
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.36f),
+                                    Color.White.copy(alpha = 0.42f),
                                     Color.Transparent,
                                 ),
-                                center = Offset(size.width * 0.25f, size.height * 0.22f),
-                                radius = size.maxDimension * 0.65f,
+                                center = Offset(size.width * normX, size.height * (normY * 0.65f)),
+                                radius = size.maxDimension * 0.68f,
                             ),
-                            radius = size.maxDimension * 0.65f,
-                            center = Offset(size.width * 0.25f, size.height * 0.22f),
+                            radius = size.maxDimension * 0.68f,
+                            center = Offset(size.width * normX, size.height * (normY * 0.65f)),
                         )
-                        // Crisp 1.4dp glossy rim highlight
+                        // Crisp 1.4dp glossy top+left rim highlight
                         drawRoundRect(
-                            brush = Brush.verticalGradient(
+                            brush = Brush.linearGradient(
                                 colors = listOf(
                                     glass.capsuleLensRim,
                                     glass.lensRimCyan.copy(alpha = 0.55f),
+                                    Color.White.copy(alpha = 0.25f),
                                 ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height),
                             ),
                             cornerRadius = CornerRadius(cr, cr),
                             style = Stroke(width = 1.4.dp.toPx()),
@@ -262,15 +279,65 @@ fun <T> LiquidGlassSegmentedCapsule(
                         label = "segment_content_color",
                     )
 
+                    val segRipple = remember { Animatable(0f) }
+                    val segRippleOrigin = remember { mutableStateOf(Offset.Zero) }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(capsuleHeight)
                             .clip(dropletShape)
                             .semantics { selected = isSelected }
+                            .pointerInput(option.value, glowConfig.enabled) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    segRippleOrigin.value = down.position
+                                    if (glowConfig.enabled) {
+                                        rippleScope.launch {
+                                            segRipple.snapTo(0f)
+                                            segRipple.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val p = segRipple.value
+                                if (glowConfig.enabled && p > 0f && p < 1f) {
+                                    val intensityScale = when (glowConfig.intensityMode) {
+                                        com.example.data.GlowIntensityMode.REALISTIC -> 1.25f
+                                        com.example.data.GlowIntensityMode.NATURAL -> 1.0f
+                                        com.example.data.GlowIntensityMode.SOFT -> 0.65f
+                                    }
+                                    val alpha = ((1f - p) * 0.42f * intensityScale).coerceIn(0f, 1f)
+                                    val r = (size.maxDimension * (0.18f + 0.90f * p)).coerceAtLeast(1f)
+                                    val c = if (segRippleOrigin.value == Offset.Zero) {
+                                        Offset(size.width / 2f, size.height / 2f)
+                                    } else {
+                                        segRippleOrigin.value
+                                    }
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color.White.copy(alpha = alpha * 0.6f),
+                                                0.35f to glass.orbSecondary.copy(alpha = alpha * 0.8f),
+                                                0.70f to glass.orbPrimary.copy(alpha = alpha * 0.5f),
+                                                1.0f to Color.Transparent,
+                                            ),
+                                            center = c,
+                                            radius = r,
+                                        ),
+                                        radius = r,
+                                        center = c,
+                                    )
+                                }
+                            }
                             .clickable(
                                 interactionSource = interactionSource,
-                                indication = ripple(color = Color.White.copy(alpha = 0.28f)),
+                                indication = null,
                                 role = Role.Tab,
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)

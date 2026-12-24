@@ -161,14 +161,18 @@ import com.example.ui.components.LiquidGlassSegmentOption
 import com.example.ui.components.LiquidGlassSegmentedCapsule
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.MonoAttachmentSheet
+import com.example.ui.components.MonoGlassRadii
 import com.example.ui.components.MonoLiquidLogo
 import com.example.ui.components.MonoMobileRepairGlassCard
 import com.example.ui.components.MonoOrbVisualizer
 import com.example.ui.components.ReactiveAudioWaveformVisualizer
 import com.example.ui.components.WaveformMode
+import com.example.ui.components.estimatedScrollOffsetPx
 import com.example.ui.components.iconForQuickChipKey
+import com.example.ui.components.liquidOverscrollBounce
 import com.example.ui.components.scrollDepthEffect
 import com.example.ui.components.shouldShowMonoMobileRepairCard
+import com.example.ui.components.staggeredGlassReveal
 import com.example.ui.theme.LocalMonoGlassTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -245,6 +249,7 @@ fun ChatScreen(
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var chatUnlockedForSession by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val emptyListState = rememberLazyListState()
 
     LaunchedEffect(uiState.settings.chatLockEnabled) {
         if (uiState.settings.chatLockEnabled) {
@@ -389,7 +394,15 @@ fun ChatScreen(
     )
 
     Box(modifier = modifier.fillMaxSize()) {
-        AuroraLiquidBackdrop()
+        AuroraLiquidBackdrop(
+            scrollOffsetPx = {
+                if (uiState.messages.isEmpty()) {
+                    emptyListState.estimatedScrollOffsetPx()
+                } else {
+                    listState.estimatedScrollOffsetPx()
+                }
+            },
+        )
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -600,7 +613,10 @@ fun ChatScreen(
                         )
 
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            state = emptyListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .liquidOverscrollBounce(),
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -608,7 +624,10 @@ fun ChatScreen(
                             item(key = "empty_hero") {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(top = 4.dp),
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .staggeredGlassReveal(index = 0, revealKey = "empty_hero")
+                                        .scrollDepthEffect(listState = emptyListState, itemKey = "empty_hero"),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.empty_state_title),
@@ -631,7 +650,9 @@ fun ChatScreen(
 
                             item(key = "starter_chips") {
                                 FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .scrollDepthEffect(listState = emptyListState, itemKey = "starter_chips"),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -644,11 +665,15 @@ fun ChatScreen(
                                         }
                                         LiquidGlassPressableSurface(
                                             onClick = { onSendMessage(promptItem.text, null, null) },
-                                            shape = RoundedCornerShape(24.dp),
+                                            shape = RoundedCornerShape(MonoGlassRadii.Button),
                                             elevation = 8.dp,
                                             customShadowColor = chipAccent,
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
+                                                .staggeredGlassReveal(
+                                                    index = index + 1,
+                                                    revealKey = "starter_chip_$index",
+                                                )
                                                 .testTag("starter_chip_$index"),
                                         ) {
                                             Row(
@@ -689,7 +714,9 @@ fun ChatScreen(
                         val animatedBubbleIds = remember { mutableSetOf<String>() }
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .liquidOverscrollBounce(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
@@ -1943,11 +1970,14 @@ private fun MonoFloatingLiquidDock(
                     ),
                 )
 
-                // Dedicated Mic IconButton (48.dp touch target)
-                IconButton(
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onMicClick()
+                // Dedicated 3D Liquid Glass Mic button (48.dp touch target)
+                LiquidGlassIconButton(
+                    onClick = onMicClick,
+                    isHighlighted = isListening,
+                    customBorderColor = if (isListening) {
+                        glass.orbSecondary.copy(alpha = 0.85f)
+                    } else {
+                        glass.specularHighlight.copy(alpha = if (glass.isDark) 0.34f else 0.72f)
                     },
                     modifier = Modifier.testTag("mic_button"),
                 ) {
@@ -1963,7 +1993,7 @@ private fun MonoFloatingLiquidDock(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
 
