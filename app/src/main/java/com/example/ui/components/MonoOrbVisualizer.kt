@@ -194,10 +194,11 @@ fun MonoOrbVisualizer(
     var orbTouchOffset by remember { mutableStateOf<Offset?>(null) }
     var orbRippleOrigin by remember { mutableStateOf(Offset.Zero) }
     val orbRipple = remember { Animatable(0f) }
+    val orbHoldBloom = remember { Animatable(0f) }
 
     val orbPressScale by animateFloatAsState(
         targetValue = if (isOrbPressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "orb_press_scale",
     )
 
@@ -421,6 +422,12 @@ fun MonoOrbVisualizer(
                         orbTouchOffset = down.position
                         orbRippleOrigin = down.position
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        val holdJob = rippleScope.launch {
+                            orbHoldBloom.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                            )
+                        }
                         if (glowConfig.enabled) {
                             rippleScope.launch {
                                 orbRipple.snapTo(0f)
@@ -436,8 +443,15 @@ fun MonoOrbVisualizer(
                             if (pointer == null || !pointer.pressed) break
                             orbTouchOffset = pointer.position
                         }
+                        holdJob.cancel()
                         isOrbPressed = false
                         orbTouchOffset = null
+                        rippleScope.launch {
+                            orbHoldBloom.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                            )
+                        }
                     }
                 }
                 .testTag("mono_orb_visualizer"),
@@ -598,18 +612,21 @@ fun MonoOrbVisualizer(
                     center = center,
                 )
 
-                // Crisp glossy inner crescent highlight tracking tilt/touch angle
+                val holdBloom = orbHoldBloom.value.coerceIn(0f, 1f)
+                // Crisp glossy inner crescent highlight tracking tilt/touch angle & hold bloom
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (glass.isDark) 0.40f else 0.72f),
+                            Color.White.copy(
+                                alpha = ((if (glass.isDark) 0.40f else 0.72f) + holdBloom * 0.24f).coerceIn(0f, 0.96f),
+                            ),
                             Color.Transparent,
                         ),
                         center = Offset(
                             x = center.x + activeRadius * (specOffsetX * 0.85f),
                             y = center.y + activeRadius * (specOffsetY * 0.85f),
                         ),
-                        radius = activeRadius * 0.56f,
+                        radius = activeRadius * (0.56f + holdBloom * 0.16f),
                     ),
                     radius = activeRadius * 0.94f,
                     center = center,
@@ -619,16 +636,22 @@ fun MonoOrbVisualizer(
                 drawCircle(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (glass.isDark) 0.72f else 0.98f),
-                            orbCyan.copy(alpha = if (glass.isDark) 0.42f else 0.52f),
-                            orbPurple.copy(alpha = if (glass.isDark) 0.30f else 0.34f),
+                            Color.White.copy(
+                                alpha = ((if (glass.isDark) 0.72f else 0.98f) + holdBloom * 0.16f).coerceIn(0f, 1f),
+                            ),
+                            orbCyan.copy(
+                                alpha = ((if (glass.isDark) 0.42f else 0.52f) + holdBloom * 0.24f).coerceIn(0f, 0.92f),
+                            ),
+                            orbPurple.copy(
+                                alpha = ((if (glass.isDark) 0.30f else 0.34f) + holdBloom * 0.20f).coerceIn(0f, 0.82f),
+                            ),
                         ),
                         start = Offset(center.x - activeRadius, center.y - activeRadius),
                         end = Offset(center.x + activeRadius, center.y + activeRadius),
                     ),
                     radius = activeRadius,
                     center = center,
-                    style = Stroke(width = 1.65.dp.toPx()),
+                    style = Stroke(width = (1.65f + holdBloom * 0.5f).dp.toPx()),
                 )
 
                 // Expanding multi-color aurora touch ripple wave on orb press

@@ -81,6 +81,7 @@ import com.example.ui.components.MonoMobileRepairGlassCard
 import com.example.ui.components.estimatedScrollOffsetPx
 import com.example.ui.components.liquidOverscrollBounce
 import com.example.ui.components.openExternalUrl
+import com.example.ui.components.rememberScrollTiltVelocity
 import com.example.ui.components.scrollDepthEffect
 import com.example.ui.components.staggeredGlassReveal
 import com.example.ui.theme.LocalMonoGlassTokens
@@ -94,6 +95,7 @@ fun AboutAppScreen(
 ) {
     val glass = LocalMonoGlassTokens.current
     val listState = rememberLazyListState()
+    val scrollTilt = rememberScrollTiltVelocity(listState)
     val scope = rememberCoroutineScope()
 
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -182,7 +184,7 @@ fun AboutAppScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 0, revealKey = "about_hero")
-                                .scrollDepthEffect(listState, "about_hero"),
+                                .scrollDepthEffect(listState, "about_hero", scrollTilt),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -238,7 +240,7 @@ fun AboutAppScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 1, revealKey = "about_details")
-                                .scrollDepthEffect(listState, "about_details"),
+                                .scrollDepthEffect(listState, "about_details", scrollTilt),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -280,7 +282,7 @@ fun AboutAppScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 2, revealKey = "about_related_app")
-                                .scrollDepthEffect(listState, "about_related_app"),
+                                .scrollDepthEffect(listState, "about_related_app", scrollTilt),
                         ) {
                             Text(
                                 text = "Related App",
@@ -307,7 +309,7 @@ fun AboutAppScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 3, revealKey = "about_updates")
-                                .scrollDepthEffect(listState, "about_updates"),
+                                .scrollDepthEffect(listState, "about_updates", scrollTilt),
                         ) {
                             LiquidGlassPressableSurface(
                                 onClick = {
@@ -322,6 +324,7 @@ fun AboutAppScreen(
                                 },
                                 shape = RoundedCornerShape(24.dp),
                                 elevation = 10.dp,
+                                vividSurface = true,
                                 customFillBrush = Brush.linearGradient(
                                     colors = listOf(
                                         glass.capsuleLensStart,
@@ -585,6 +588,7 @@ private fun UpdateStatusGlassDialog(
                     onClick = openUpdateUrl,
                     shape = RoundedCornerShape(24.dp),
                     elevation = 10.dp,
+                    vividSurface = true,
                     customFillBrush = Brush.linearGradient(
                         colors = listOf(
                             glass.capsuleLensStart,
@@ -602,19 +606,6 @@ private fun UpdateStatusGlassDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .drawBehind {
-                                drawRoundRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = 0.36f),
-                                            Color.Transparent,
-                                        ),
-                                        startY = 0f,
-                                        endY = size.height * 0.52f,
-                                    ),
-                                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                                )
-                            }
                             .padding(horizontal = 16.dp, vertical = 13.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
@@ -639,6 +630,7 @@ private fun UpdateStatusGlassDialog(
                     onClick = openUpdateUrl,
                     shape = RoundedCornerShape(24.dp),
                     elevation = 6.dp,
+                    vividSurface = true,
                     customFillBrush = Brush.linearGradient(
                         colors = listOf(glass.orbTertiary, glass.orbPrimary),
                     ),

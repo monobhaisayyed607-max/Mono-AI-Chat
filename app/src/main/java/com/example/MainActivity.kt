@@ -12,16 +12,24 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -130,6 +138,7 @@ fun MonoAiApp(
     val uiState by monoViewModel.uiState.collectAsStateWithLifecycle()
     val isDarkTheme = uiState.settings.isDarkTheme
     var drawerVisible by rememberSaveable { mutableStateOf(false) }
+    val drawerProgress = remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
@@ -165,16 +174,53 @@ fun MonoAiApp(
             glowIntensityMode = uiState.settings.glowIntensityMode,
         ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            NavHost(
-                navController = navController,
-                startDestination = ROUTE_CHAT,
-                enterTransition = {
-                    fadeIn(animationSpec = tween(220))
-                },
-                exitTransition = {
-                    fadeOut(animationSpec = tween(180))
-                },
-            ) {
+            val contentLayerModifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = drawerProgress.floatValue.coerceIn(0f, 1f)
+                    val s = 1f - p * 0.085f
+                    scaleX = s
+                    scaleY = s
+                    translationX = p * 26.dp.toPx()
+                    rotationY = p * 2.4f
+                    cameraDistance = 14f * density
+                    shape = RoundedCornerShape((p * 28f).dp)
+                    clip = p > 0.002f
+                }
+
+            Box(modifier = contentLayerModifier) {
+                NavHost(
+                    navController = navController,
+                    startDestination = ROUTE_CHAT,
+                    enterTransition = {
+                        fadeIn(animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                            scaleIn(
+                                initialScale = 0.94f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                            )
+                    },
+                    exitTransition = {
+                        fadeOut(animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                            scaleOut(
+                                targetScale = 0.96f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                            )
+                    },
+                    popEnterTransition = {
+                        fadeIn(animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                            scaleIn(
+                                initialScale = 0.95f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                            )
+                    },
+                    popExitTransition = {
+                        fadeOut(animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                            scaleOut(
+                                targetScale = 0.94f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                            )
+                    },
+                ) {
                 composable(ROUTE_CHAT) {
                     ChatScreen(
                         uiState = uiState,
@@ -393,7 +439,18 @@ fun MonoAiApp(
                         onBack = { navController.popBackStack() },
                     )
                 }
+                }
             }
+
+            // Subtle depth scrim synced strictly with live drawer open/drag progress
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = drawerProgress.floatValue.coerceIn(0f, 1f) * 0.30f
+                    }
+                    .background(androidx.compose.ui.graphics.Color.Black),
+            )
 
             // Full-Screen 3D Liquid Glass Navigation Drawer overlay
             LiquidGlassNavigationDrawer(
@@ -419,6 +476,7 @@ fun MonoAiApp(
                     monoViewModel.clearChat()
                     navigateBackToChat()
                 },
+                onProgressChanged = { p -> drawerProgress.floatValue = p },
             )
         }
         }

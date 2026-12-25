@@ -94,6 +94,22 @@ fun shouldShowMonoMobileRepairCard(text: String): Boolean {
         ("manish market" in lower && "repair" in lower)
 }
 
+fun shouldShowMonoLauncherCard(assistantText: String, userPrompt: String? = null): Boolean {
+    val combined = buildString {
+        if (assistantText.isNotBlank()) append(assistantText.lowercase())
+        if (!userPrompt.isNullOrBlank()) {
+            if (isNotEmpty()) append(' ')
+            append(userPrompt.lowercase())
+        }
+    }
+    if (combined.isBlank()) return false
+    return "mono launcher" in combined ||
+        "monolauncher" in combined ||
+        "mono-launcher" in combined ||
+        "monoos 7" in combined ||
+        ("mono" in combined && "launcher" in combined)
+}
+
 @Composable
 fun MonoMobileRepairGlassCard(
     modifier: Modifier = Modifier,
@@ -113,7 +129,7 @@ fun MonoMobileRepairGlassCard(
         shape = RoundedCornerShape(if (compact) MonoGlassRadii.CompactCard else MonoGlassRadii.Card),
         elevation = 10.dp,
         isHighlighted = true,
-        customBorderColor = glass.specularHighlight.copy(alpha = if (glass.isDark) 0.55f else 0.94f),
+        customBorderColor = glass.orbSecondary.copy(alpha = if (glass.isDark) 0.68f else 0.55f),
         customShadowColor = glass.orbSecondary,
         modifier = modifier
             .fillMaxWidth()
@@ -208,6 +224,7 @@ fun MonoMobileRepairGlassCard(
                 onClick = openApkPure,
                 shape = RoundedCornerShape(MonoGlassRadii.Button),
                 elevation = 8.dp,
+                vividSurface = true,
                 customFillBrush = Brush.linearGradient(
                     colors = listOf(
                         glass.capsuleLensStart,
@@ -225,19 +242,6 @@ fun MonoMobileRepairGlassCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .drawBehind {
-                            drawRoundRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.38f),
-                                        Color.Transparent,
-                                    ),
-                                    startY = 0f,
-                                    endY = size.height * 0.52f,
-                                ),
-                                cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                            )
-                        }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
@@ -266,6 +270,7 @@ fun MonoMobileRepairGlassCard(
 fun MonoLauncherGlassCard(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    showFullSubtitle: Boolean = !compact,
     testTagPrefix: String = "launcher_card",
 ) {
     val context = LocalContext.current
@@ -281,7 +286,7 @@ fun MonoLauncherGlassCard(
         shape = RoundedCornerShape(if (compact) MonoGlassRadii.CompactCard else MonoGlassRadii.Card),
         elevation = 10.dp,
         isHighlighted = true,
-        customBorderColor = glass.orbTertiary.copy(alpha = if (glass.isDark) 0.58f else 0.72f),
+        customBorderColor = glass.orbTertiary.copy(alpha = if (glass.isDark) 0.72f else 0.62f),
         customShadowColor = glass.orbTertiary,
         modifier = modifier
             .fillMaxWidth()
@@ -354,10 +359,10 @@ fun MonoLauncherGlassCard(
                         )
                     }
                     Text(
-                        text = if (compact) {
-                            stringResource(R.string.launcher_app_drawer_subtitle)
-                        } else {
+                        text = if (showFullSubtitle) {
                             stringResource(R.string.launcher_app_subtitle)
+                        } else {
+                            stringResource(R.string.launcher_app_drawer_subtitle)
                         },
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.Medium,
@@ -383,6 +388,7 @@ fun MonoLauncherGlassCard(
                 onClick = openGitHubRelease,
                 shape = RoundedCornerShape(MonoGlassRadii.Button),
                 elevation = 8.dp,
+                vividSurface = true,
                 customFillBrush = Brush.linearGradient(
                     colors = listOf(
                         glass.orbTertiary,
@@ -400,19 +406,6 @@ fun MonoLauncherGlassCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .drawBehind {
-                            drawRoundRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.36f),
-                                        Color.Transparent,
-                                    ),
-                                    startY = 0f,
-                                    endY = size.height * 0.52f,
-                                ),
-                                cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                            )
-                        }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,

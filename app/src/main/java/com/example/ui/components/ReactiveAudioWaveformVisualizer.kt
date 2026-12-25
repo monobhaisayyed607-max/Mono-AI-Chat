@@ -256,10 +256,10 @@ fun ReactiveAudioWaveformVisualizer(
             val ribbonBrush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    primaryColor.copy(alpha = 0.38f + smoothEnergy * 0.25f),
-                    secondaryColor.copy(alpha = 0.46f + smoothEnergy * 0.30f),
-                    tertiaryColor.copy(alpha = 0.42f + smoothEnergy * 0.25f),
-                    pinkColor.copy(alpha = 0.34f + smoothEnergy * 0.22f),
+                    primaryColor.copy(alpha = (0.58f + smoothEnergy * 0.24f).coerceIn(0f, 0.92f)),
+                    secondaryColor.copy(alpha = (0.64f + smoothEnergy * 0.24f).coerceIn(0f, 0.96f)),
+                    tertiaryColor.copy(alpha = (0.60f + smoothEnergy * 0.22f).coerceIn(0f, 0.94f)),
+                    pinkColor.copy(alpha = (0.56f + smoothEnergy * 0.22f).coerceIn(0f, 0.90f)),
                     Color.Transparent,
                 ),
             )
@@ -278,11 +278,11 @@ fun ReactiveAudioWaveformVisualizer(
             val colorIdx = i % horizontalColors.size
             val nextIdx = (colorIdx + 1) % horizontalColors.size
             val barAlpha = when (mode) {
-                WaveformMode.LISTENING -> 0.72f + frac * 0.28f
-                WaveformMode.SPEAKING -> 0.74f + frac * 0.26f
-                WaveformMode.PROCESSING -> 0.62f + frac * 0.32f
-                WaveformMode.IDLE -> 0.40f + frac * 0.22f
-            }.coerceIn(0.25f, 1f)
+                WaveformMode.LISTENING -> 0.88f + frac * 0.12f
+                WaveformMode.SPEAKING -> 0.90f + frac * 0.10f
+                WaveformMode.PROCESSING -> 0.76f + frac * 0.24f
+                WaveformMode.IDLE -> 0.56f + frac * 0.22f
+            }.coerceIn(0.45f, 1f)
 
             drawRoundRect(
                 brush = Brush.verticalGradient(

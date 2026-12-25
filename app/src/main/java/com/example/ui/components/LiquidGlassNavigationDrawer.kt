@@ -88,6 +88,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -138,6 +139,7 @@ fun LiquidGlassNavigationDrawer(
     onDeleteSession: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onNewChat: () -> Unit,
+    onProgressChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -160,6 +162,19 @@ fun LiquidGlassNavigationDrawer(
     var renameInput by remember { mutableStateOf("") }
     var deleteConfirmSession by remember { mutableStateOf<ChatSession?>(null) }
     val drawerListState = rememberLazyListState()
+    val drawerScrollTilt = rememberScrollTiltVelocity(drawerListState)
+
+    // Publish live 120Hz open/drag progress to MainActivity without recomposing drawer content
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            val p = progress.value.coerceIn(0f, 1f)
+            val dragFrac = ((-dragOffsetX).coerceAtLeast(0f) / drawerWidthPx.coerceAtLeast(1f))
+                .coerceIn(0f, 1f)
+            (p * (1f - dragFrac * 0.90f)).coerceIn(0f, 1f)
+        }.collect { liveP ->
+            onProgressChanged(liveP)
+        }
+    }
 
     LaunchedEffect(visible) {
         if (visible) {
@@ -167,7 +182,7 @@ fun LiquidGlassNavigationDrawer(
             dragOffsetX = 0f
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f),
             )
         } else if (isMounted) {
             actionSheetSession = null
@@ -175,11 +190,12 @@ fun LiquidGlassNavigationDrawer(
             deleteConfirmSession = null
             progress.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.94f, stiffness = 440f),
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 420f),
             )
             dragOffsetX = 0f
             searchExpanded = false
             searchQuery = ""
+            onProgressChanged(0f)
             isMounted = false
         }
     }
@@ -253,11 +269,15 @@ fun LiquidGlassNavigationDrawer(
             .graphicsLayer {
                 val p = progress.value.coerceIn(0f, 1f)
                 val baseX = dragOffsetX.coerceAtMost(0f)
+                val dragFrac = ((-baseX) / drawerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                 val travel = (drawerWidthPx + baseX).coerceAtLeast(180f)
                 translationX = baseX - (1f - p) * travel
-                val s = 0.96f + p * 0.04f
+                val liftProgress = (p * (1f - dragFrac * 0.65f)).coerceIn(0f, 1f)
+                val s = 0.94f + liftProgress * 0.06f
                 scaleX = s
                 scaleY = s
+                rotationY = (1f - liftProgress) * -7f
+                cameraDistance = 14f * this.density
                 alpha = p
             }
             .draggable(
@@ -291,8 +311,8 @@ fun LiquidGlassNavigationDrawer(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            glass.glassFillStart.copy(alpha = if (glass.isDark) 0.68f else 0.50f),
-                            glass.glassFillEnd.copy(alpha = if (glass.isDark) 0.78f else 0.58f),
+                            glass.glassFillStart.copy(alpha = if (glass.isDark) 0.26f else 0.12f),
+                            glass.glassFillEnd.copy(alpha = if (glass.isDark) 0.36f else 0.18f),
                         ),
                     ),
                 ),
@@ -478,7 +498,7 @@ fun LiquidGlassNavigationDrawer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 0, revealKey = "primary_nav_group")
-                                .scrollDepthEffect(drawerListState, "primary_nav_group"),
+                                .scrollDepthEffect(drawerListState, "primary_nav_group", drawerScrollTilt),
                         ) {
                             if (indicatorAlpha > 0.02f) {
                                 Box(
@@ -491,9 +511,9 @@ fun LiquidGlassNavigationDrawer(
                                         .background(
                                             brush = Brush.linearGradient(
                                                 colors = listOf(
-                                                    glass.capsuleLensStart.copy(alpha = 0.24f),
-                                                    glass.capsuleLensMid.copy(alpha = 0.22f),
-                                                    glass.capsuleLensEnd.copy(alpha = 0.20f),
+                                                    glass.capsuleLensStart.copy(alpha = if (glass.isDark) 0.28f else 0.22f),
+                                                    glass.capsuleLensMid.copy(alpha = if (glass.isDark) 0.26f else 0.18f),
+                                                    glass.capsuleLensEnd.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
                                                 ),
                                             ),
                                         )
@@ -584,7 +604,7 @@ fun LiquidGlassNavigationDrawer(
                                 .fillMaxWidth()
                                 .padding(top = 4.dp)
                                 .staggeredGlassReveal(index = 1, revealKey = "export_card")
-                                .scrollDepthEffect(drawerListState, "export_card"),
+                                .scrollDepthEffect(drawerListState, "export_card", drawerScrollTilt),
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -718,7 +738,7 @@ fun LiquidGlassNavigationDrawer(
                             testTagPrefix = "drawer_repair_card",
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 2, revealKey = "drawer_repair_quick_access")
-                                .scrollDepthEffect(drawerListState, "drawer_repair_quick_access"),
+                                .scrollDepthEffect(drawerListState, "drawer_repair_quick_access", drawerScrollTilt),
                         )
                     }
 
@@ -729,7 +749,7 @@ fun LiquidGlassNavigationDrawer(
                             testTagPrefix = "drawer_launcher_card",
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 3, revealKey = "drawer_launcher_quick_access")
-                                .scrollDepthEffect(drawerListState, "drawer_launcher_quick_access"),
+                                .scrollDepthEffect(drawerListState, "drawer_launcher_quick_access", drawerScrollTilt),
                         )
                     }
 
@@ -762,7 +782,7 @@ fun LiquidGlassNavigationDrawer(
                                 onOpenActions = { actionSheetSession = session },
                                 modifier = Modifier
                                     .staggeredGlassReveal(index = 2, revealKey = rowKey)
-                                    .scrollDepthEffect(drawerListState, rowKey),
+                                    .scrollDepthEffect(drawerListState, rowKey, drawerScrollTilt),
                             )
                         }
                     }
@@ -816,7 +836,7 @@ fun LiquidGlassNavigationDrawer(
                                 onOpenActions = { actionSheetSession = session },
                                 modifier = Modifier
                                     .staggeredGlassReveal(index = 3, revealKey = rowKey)
-                                    .scrollDepthEffect(drawerListState, rowKey),
+                                    .scrollDepthEffect(drawerListState, rowKey, drawerScrollTilt),
                             )
                         }
                     }
@@ -852,6 +872,7 @@ fun LiquidGlassNavigationDrawer(
                         },
                         shape = RoundedCornerShape(30.dp),
                         elevation = 14.dp,
+                        vividSurface = true,
                         customFillBrush = Brush.linearGradient(
                             colors = listOf(
                                 glass.capsuleLensStart,
@@ -867,20 +888,6 @@ fun LiquidGlassNavigationDrawer(
                     ) {
                         Row(
                             modifier = Modifier
-                                .drawBehind {
-                                    // Internal curved top glass sheen
-                                    drawRoundRect(
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.White.copy(alpha = 0.44f),
-                                                Color.Transparent,
-                                            ),
-                                            startY = 0f,
-                                            endY = size.height * 0.52f,
-                                        ),
-                                        cornerRadius = CornerRadius(30.dp.toPx(), 30.dp.toPx()),
-                                    )
-                                }
                                 .padding(horizontal = 22.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1014,20 +1021,20 @@ private fun DrawerNavRow(
                     .drawBehind {
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(accent.copy(alpha = 0.42f), Color.Transparent),
+                                colors = listOf(accent.copy(alpha = 0.52f), Color.Transparent),
                                 center = Offset(size.width / 2f, size.height / 2f),
-                                radius = size.minDimension * 0.76f,
+                                radius = size.minDimension * 0.78f,
                             ),
-                            radius = size.minDimension * 0.76f,
+                            radius = size.minDimension * 0.78f,
                         )
                     }
                     .background(
                         brush = Brush.linearGradient(
-                            colors = listOf(accent, glass.orbSecondary.copy(alpha = 0.85f)),
+                            colors = listOf(accent, glass.orbSecondary),
                         ),
                         shape = CircleShape,
                     )
-                    .border(1.2.dp, Color.White.copy(alpha = 0.82f), CircleShape),
+                    .border(1.dp, Color.White.copy(alpha = 0.72f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1084,10 +1091,11 @@ private fun DrawerChatHistoryRow(
     var touchOffset by remember { mutableStateOf<Offset?>(null) }
     var rippleOrigin by remember { mutableStateOf(Offset.Zero) }
     val rippleProgress = remember { Animatable(0f) }
+    val holdBloom = remember { Animatable(0f) }
 
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "history_row_scale",
     )
 
@@ -1097,6 +1105,8 @@ private fun DrawerChatHistoryRow(
         isHighlighted = isActive,
         customShadowColor = if (isActive) glass.orbPrimary else glass.ambientShadow,
         touchLightOffset = { touchOffset },
+        holdBloomProvider = { holdBloom.value },
+        interactiveGlassSurface = false,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
@@ -1110,6 +1120,12 @@ private fun DrawerChatHistoryRow(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     touchOffset = down.position
                     rippleOrigin = down.position
+                    val holdJob = rippleScope.launch {
+                        holdBloom.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        )
+                    }
                     if (glowConfig.enabled) {
                         rippleScope.launch {
                             rippleProgress.snapTo(0f)
@@ -1125,14 +1141,21 @@ private fun DrawerChatHistoryRow(
                         if (pt == null || !pt.pressed) break
                         touchOffset = pt.position
                     }
+                    holdJob.cancel()
                     touchOffset = null
+                    rippleScope.launch {
+                        holdBloom.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                        )
+                    }
                 }
             }
             .drawWithContent {
                 drawContent()
                 val p = rippleProgress.value
                 if (glowConfig.enabled && p > 0f && p < 1f) {
-                    val alpha = ((1f - p) * 0.36f).coerceIn(0f, 1f)
+                    val alpha = ((1f - p) * 0.38f).coerceIn(0f, 1f)
                     val radius = (size.maxDimension * (0.14f + 0.86f * p)).coerceAtLeast(1f)
                     val center = if (rippleOrigin == Offset.Zero) {
                         Offset(size.width / 2f, size.height / 2f)
@@ -1153,6 +1176,25 @@ private fun DrawerChatHistoryRow(
                         ),
                         radius = radius,
                         center = center,
+                    )
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(
+                                glass.specularHighlight.copy(alpha = alpha * 0.86f),
+                                glass.orbSecondary.copy(alpha = alpha * 0.72f),
+                                glass.orbPrimary.copy(alpha = alpha * 0.62f),
+                                glass.specularHighlight.copy(alpha = alpha * 0.86f),
+                            ),
+                            center = center,
+                        ),
+                        radius = radius * 0.90f,
+                        center = center,
+                        style = Stroke(width = (1.35f * (1f - p * 0.5f)).dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = glass.specularHighlight.copy(alpha = alpha * 0.60f),
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                        style = Stroke(width = 1.dp.toPx()),
                     )
                 }
             }
@@ -1537,10 +1579,11 @@ private fun DrawerRenameChatDialog(
                         onClick = onConfirm,
                         shape = RoundedCornerShape(18.dp),
                         elevation = 8.dp,
+                        vividSurface = true,
                         customFillBrush = Brush.linearGradient(
                             colors = listOf(glass.orbPrimary, glass.orbTertiary),
                         ),
-                        customBorderColor = Color.White.copy(alpha = 0.8f),
+                        customBorderColor = Color.White.copy(alpha = 0.65f),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -1635,10 +1678,11 @@ private fun DrawerDeleteConfirmDialog(
                         onClick = onConfirmDelete,
                         shape = RoundedCornerShape(18.dp),
                         elevation = 8.dp,
+                        vividSurface = true,
                         customFillBrush = Brush.linearGradient(
-                            colors = listOf(errorColor, errorColor.copy(alpha = 0.85f)),
+                            colors = listOf(errorColor, errorColor.copy(alpha = 0.88f)),
                         ),
-                        customBorderColor = Color.White.copy(alpha = 0.78f),
+                        customBorderColor = Color.White.copy(alpha = 0.65f),
                         customShadowColor = errorColor,
                         modifier = Modifier
                             .weight(1f)
@@ -1681,10 +1725,16 @@ private fun ExportPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val glass = LocalMonoGlassTokens.current
     LiquidGlassPressableSurface(
         onClick = { if (enabled) onClick() },
         shape = RoundedCornerShape(16.dp),
         elevation = if (enabled) 6.dp else 1.dp,
+        customBorderColor = if (enabled) {
+            accent.copy(alpha = if (glass.isDark) 0.58f else 0.42f)
+        } else {
+            null
+        },
         customShadowColor = accent,
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -1707,7 +1757,7 @@ private fun ExportPillButton(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,

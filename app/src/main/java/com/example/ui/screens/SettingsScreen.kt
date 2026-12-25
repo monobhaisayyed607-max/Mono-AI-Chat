@@ -85,6 +85,7 @@ import com.example.ui.components.LiquidGlassToggleSwitch
 import com.example.ui.components.MonoGlassRadii
 import com.example.ui.components.estimatedScrollOffsetPx
 import com.example.ui.components.liquidOverscrollBounce
+import com.example.ui.components.rememberScrollTiltVelocity
 import com.example.ui.components.scrollDepthEffect
 import com.example.ui.components.staggeredGlassReveal
 import com.example.ui.theme.LocalMonoGlassTokens
@@ -110,6 +111,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val scrollTilt = rememberScrollTiltVelocity(listState)
     var showCustomizeChipsDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -161,7 +163,7 @@ fun SettingsScreen(
                             ) {
                                 Text(
                                     text = stringResource(R.string.settings_title),
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )
                             }
@@ -195,7 +197,7 @@ fun SettingsScreen(
                             onSignOut = onSignOutGoogle,
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 0, revealKey = "card_google_auth")
-                                .scrollDepthEffect(listState, "card_google_auth"),
+                                .scrollDepthEffect(listState, "card_google_auth", scrollTilt),
                         )
                     }
 
@@ -205,7 +207,7 @@ fun SettingsScreen(
                         SettingsGlassCard(
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 1, revealKey = "card_appearance")
-                                .scrollDepthEffect(listState, "card_appearance"),
+                                .scrollDepthEffect(listState, "card_appearance", scrollTilt),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -271,7 +273,7 @@ fun SettingsScreen(
                         SettingsGlassCard(
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 2, revealKey = "card_language")
-                                .scrollDepthEffect(listState, "card_language"),
+                                .scrollDepthEffect(listState, "card_language", scrollTilt),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -330,7 +332,7 @@ fun SettingsScreen(
                         SettingsGlassCard(
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 3, revealKey = "card_voice")
-                                .scrollDepthEffect(listState, "card_voice"),
+                                .scrollDepthEffect(listState, "card_voice", scrollTilt),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -402,7 +404,7 @@ fun SettingsScreen(
                         SettingsGlassCard(
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 4, revealKey = "card_glow_on_touch")
-                                .scrollDepthEffect(listState, "card_glow_on_touch"),
+                                .scrollDepthEffect(listState, "card_glow_on_touch", scrollTilt),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -481,7 +483,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 5, revealKey = "card_quick_chips")
-                                .scrollDepthEffect(listState, "card_quick_chips")
+                                .scrollDepthEffect(listState, "card_quick_chips", scrollTilt)
                                 .testTag("settings_quick_chips_row"),
                         ) {
                             Row(
@@ -527,7 +529,7 @@ fun SettingsScreen(
                         DeviceAdminSettingsCard(
                             modifier = Modifier
                                 .staggeredGlassReveal(index = 6, revealKey = "card_device_admin")
-                                .scrollDepthEffect(listState, "card_device_admin"),
+                                .scrollDepthEffect(listState, "card_device_admin", scrollTilt),
                         )
                     }
 
@@ -542,7 +544,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 6, revealKey = "card_app_info_storage")
-                                .scrollDepthEffect(listState, "card_app_info_storage")
+                                .scrollDepthEffect(listState, "card_app_info_storage", scrollTilt)
                                 .testTag("settings_app_info_row"),
                         ) {
                             Row(
@@ -594,7 +596,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .staggeredGlassReveal(index = 6, revealKey = "card_about")
-                                .scrollDepthEffect(listState, "card_about")
+                                .scrollDepthEffect(listState, "card_about", scrollTilt)
                                 .testTag("settings_about_row"),
                         ) {
                             Row(
@@ -739,10 +741,11 @@ private fun GoogleAccountSettingsCard(
                 onClick = { onSignIn(context) },
                 shape = RoundedCornerShape(18.dp),
                 elevation = 6.dp,
+                vividSurface = true,
                 customFillBrush = Brush.linearGradient(
                     colors = listOf(glass.orbPrimary, glass.orbSecondary),
                 ),
-                customBorderColor = Color.White.copy(alpha = 0.7f),
+                customBorderColor = Color.White.copy(alpha = 0.65f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -767,10 +770,11 @@ private fun GoogleAccountSettingsCard(
                 onClick = { showSignOutConfirm = true },
                 shape = RoundedCornerShape(18.dp),
                 elevation = 4.dp,
+                vividSurface = true,
                 customFillBrush = Brush.linearGradient(
-                    colors = listOf(errorColor, errorColor.copy(alpha = 0.85f)),
+                    colors = listOf(errorColor, errorColor.copy(alpha = 0.88f)),
                 ),
-                customBorderColor = Color.White.copy(alpha = 0.75f),
+                customBorderColor = Color.White.copy(alpha = 0.65f),
                 customShadowColor = errorColor,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -865,10 +869,11 @@ private fun GoogleAccountSettingsCard(
                             },
                             shape = RoundedCornerShape(16.dp),
                             elevation = 8.dp,
+                            vividSurface = true,
                             customFillBrush = Brush.linearGradient(
-                                colors = listOf(errorColor, errorColor.copy(alpha = 0.85f)),
+                                colors = listOf(errorColor, errorColor.copy(alpha = 0.88f)),
                             ),
-                            customBorderColor = Color.White.copy(alpha = 0.8f),
+                            customBorderColor = Color.White.copy(alpha = 0.65f),
                             customShadowColor = errorColor,
                             modifier = Modifier
                                 .weight(1f)
@@ -1075,7 +1080,6 @@ private fun SettingsGlassCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(MonoGlassRadii.Card),
         elevation = 12.dp,
-        customBorderColor = glass.specularHighlight.copy(alpha = if (glass.isDark) 0.42f else 0.88f),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             content()

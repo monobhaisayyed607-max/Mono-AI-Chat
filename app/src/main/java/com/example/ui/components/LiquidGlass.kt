@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -32,6 +33,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
@@ -110,7 +114,7 @@ fun AuroraLiquidBackdrop(
             val h = size.height
             val minDim = size.minDimension
             if (minDim <= 0f) return@Canvas
-            val alphaScale = if (glass.isDark) 0.28f else 0.40f
+            val alphaScale = if (glass.isDark) 0.30f else 0.34f
             // Subtle vertical parallax drift synced to list scroll (zero recompositions)
             val parallax = (scrollOffsetPx() * 0.08f).coerceIn(-h * 0.22f, h * 0.22f)
 
@@ -237,14 +241,26 @@ fun LiquidGlassSurface(
     elevation: Dp = 10.dp,
     isHighlighted: Boolean = false,
     isDock: Boolean = false,
+    vividSurface: Boolean = false,
     customFillBrush: Brush? = null,
     customBorderColor: Color? = null,
     customShadowColor: Color? = null,
     touchLightOffset: (() -> Offset?)? = null,
+    holdBloomProvider: (() -> Float)? = null,
+    interactiveGlassSurface: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val glass = LocalMonoGlassTokens.current
     val lightState = LocalGlassLightVector.current
+    val glowConfig = LocalGlassGlowConfig.current
+    val passiveScope = rememberCoroutineScope()
+
+    // Passive non-consuming touch/drag/hold tracker for container glass cards
+    var passiveTouchOffset by remember { mutableStateOf<Offset?>(null) }
+    var passiveRippleOrigin by remember { mutableStateOf(Offset.Zero) }
+    val passiveRippleProgress = remember { Animatable(0f) }
+    val passiveHoldBloom = remember { Animatable(0f) }
+
     val fillBrush = customFillBrush ?: Brush.verticalGradient(
         colors = listOf(
             if (isDock) glass.dockFillStart else glass.glassFillStart,
@@ -258,17 +274,73 @@ fun LiquidGlassSurface(
     }
     val shadowTone = customShadowColor ?: glass.ambientShadow
 
+    val maxPassiveAlpha = when (glowConfig.intensityMode) {
+        GlowIntensityMode.REALISTIC -> 0.32f
+        GlowIntensityMode.NATURAL -> 0.22f
+        GlowIntensityMode.SOFT -> 0.14f
+    }
+    val passiveRadiusMultiplier = when (glowConfig.intensityMode) {
+        GlowIntensityMode.REALISTIC -> 1.24f
+        GlowIntensityMode.NATURAL -> 1.00f
+        GlowIntensityMode.SOFT -> 0.78f
+    }
+
+    val passiveTouchModifier = if (interactiveGlassSurface) {
+        Modifier.pointerInput(glowConfig.enabled) {
+            awaitEachGesture {
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Initial,
+                )
+                passiveTouchOffset = down.position
+                passiveRippleOrigin = down.position
+                val holdJob = passiveScope.launch {
+                    passiveHoldBloom.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 540, easing = FastOutSlowInEasing),
+                    )
+                }
+                if (glowConfig.enabled) {
+                    passiveScope.launch {
+                        passiveRippleProgress.snapTo(0f)
+                        passiveRippleProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        )
+                    }
+                }
+                while (true) {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val pointer = event.changes.firstOrNull { it.id == down.id }
+                    if (pointer == null || !pointer.pressed) break
+                    passiveTouchOffset = pointer.position
+                }
+                holdJob.cancel()
+                passiveTouchOffset = null
+                passiveScope.launch {
+                    passiveHoldBloom.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                    )
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
-                ambientColor = shadowTone.copy(alpha = if (glass.isDark) 0.56f else 0.24f),
-                spotColor = shadowTone.copy(alpha = if (glass.isDark) 0.72f else 0.34f),
+                ambientColor = shadowTone.copy(alpha = if (glass.isDark) 0.62f else 0.34f),
+                spotColor = shadowTone.copy(alpha = if (glass.isDark) 0.78f else 0.44f),
             )
             .clip(shape)
             .background(fillBrush)
-            .border(width = 0.85.dp, color = borderColor, shape = shape)
+            .border(width = if (vividSurface) 1.dp else 0.95.dp, color = borderColor, shape = shape)
+            .then(passiveTouchModifier)
             .drawWithContent {
                 if (size.minDimension <= 0f) {
                     drawContent()
@@ -276,116 +348,188 @@ fun LiquidGlassSurface(
                 }
                 val outline = shape.createOutline(size, layoutDirection, this)
                 val light = lightState.value
-                val touchPt = touchLightOffset?.invoke()
+                val touchPt = touchLightOffset?.invoke() ?: passiveTouchOffset
+                val holdBloom = (holdBloomProvider?.invoke() ?: passiveHoldBloom.value).coerceIn(0f, 1f)
 
-                // Combine gentle device tilt with optional live finger/drag offset in [0f, 1f]
+                // Combine gentle device tilt with live finger/drag offset in [0f, 1f]
                 val normX = if (touchPt != null) {
-                    ((touchPt.x / size.width.coerceAtLeast(1f)) * 0.65f +
-                        ((light.x + 1f) * 0.5f) * 0.35f).coerceIn(0f, 1f)
+                    ((touchPt.x / size.width.coerceAtLeast(1f)) * 0.68f +
+                        ((light.x + 1f) * 0.5f) * 0.32f).coerceIn(0f, 1f)
                 } else {
                     ((light.x + 1f) * 0.5f).coerceIn(0.08f, 0.92f)
                 }
                 val normY = if (touchPt != null) {
-                    ((touchPt.y / size.height.coerceAtLeast(1f)) * 0.65f +
-                        ((light.y + 1f) * 0.5f) * 0.35f).coerceIn(0f, 1f)
+                    ((touchPt.y / size.height.coerceAtLeast(1f)) * 0.68f +
+                        ((light.y + 1f) * 0.5f) * 0.32f).coerceIn(0f, 1f)
                 } else {
                     ((light.y + 1f) * 0.5f).coerceIn(0.08f, 0.92f)
                 }
 
-                // 1. Balanced frosted diagonal crystal lens sheen shifting with tilt & touch
-                val sheenStartX = size.width * (normX - 0.55f)
-                val sheenStartY = size.height * (normY - 0.65f)
-                drawOutline(
-                    outline = outline,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            glass.lensTintDiagonal.copy(alpha = if (glass.isDark) 0.24f else 0.44f),
-                            glass.specularHighlight.copy(alpha = if (glass.isDark) 0.14f else 0.26f),
-                            Color.Transparent,
-                            glass.lensCausticBottom.copy(alpha = if (glass.isDark) 0.18f else 0.32f),
+                // Keep optical frost layers subtle & strictly behind content; skip completely on vivid gradient surfaces
+                if (!vividSurface) {
+                    val sheenStartX = size.width * (normX - 0.55f)
+                    val sheenStartY = size.height * (normY - 0.65f)
+                    val holdBoost = 1f + holdBloom * 0.35f
+                    drawOutline(
+                        outline = outline,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                glass.lensTintDiagonal.copy(
+                                    alpha = ((if (glass.isDark) 0.14f else 0.16f) * holdBoost).coerceIn(0f, 0.45f),
+                                ),
+                                Color.Transparent,
+                                glass.lensCausticBottom.copy(
+                                    alpha = ((if (glass.isDark) 0.10f else 0.12f) * holdBoost).coerceIn(0f, 0.38f),
+                                ),
+                            ),
+                            start = Offset(sheenStartX, sheenStartY),
+                            end = Offset(sheenStartX + size.width * 1.18f, sheenStartY + size.height * 1.18f),
                         ),
-                        start = Offset(sheenStartX, sheenStartY),
-                        end = Offset(sheenStartX + size.width * 1.18f, sheenStartY + size.height * 1.18f),
-                    ),
-                )
+                    )
 
-                // 2. Subtle internal depth glow drifting smoothly beneath the top frost
-                drawOutline(
-                    outline = outline,
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            glass.innerGlow.copy(alpha = if (glass.isDark) 0.24f else 0.34f),
-                            Color.Transparent,
+                    drawOutline(
+                        outline = outline,
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                glass.innerGlow.copy(
+                                    alpha = ((if (glass.isDark) 0.12f else 0.10f) + holdBloom * 0.14f).coerceIn(0f, 0.42f),
+                                ),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * normX, size.height * (normY * 0.65f)),
+                            radius = (size.maxDimension * (0.85f + holdBloom * 0.20f)).coerceAtLeast(1f),
                         ),
-                        center = Offset(size.width * normX, size.height * (normY * 0.65f)),
-                        radius = (size.maxDimension * 0.85f).coerceAtLeast(1f),
-                    ),
-                )
+                    )
+                }
 
                 drawContent()
 
-                // 3. Dynamic diagonal glossy sheen band across the glass face
-                val bandCenter = (normX * 0.65f + normY * 0.35f).coerceIn(0.08f, 0.92f)
-                drawOutline(
-                    outline = outline,
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            (bandCenter - 0.28f).coerceIn(0f, 1f) to Color.Transparent,
-                            bandCenter to glass.specularHighlight.copy(
-                                alpha = if (glass.isDark) 0.13f else 0.24f,
+                // Show dynamic diagonal reflection sheen strictly when actively touched, dragged, or held
+                // (never washes out idle text/icons or resting saturated gradients)
+                if (touchPt != null || holdBloom > 0.02f) {
+                    val bandCenter = (normX * 0.65f + normY * 0.35f).coerceIn(0.08f, 0.92f)
+                    val bandHalfWidth = if (vividSurface) 0.18f + holdBloom * 0.06f else 0.22f + holdBloom * 0.08f
+                    val baseSheenAlpha = if (vividSurface) {
+                        0.09f
+                    } else if (glass.isDark) {
+                        0.08f
+                    } else {
+                        0.12f
+                    }
+                    val sheenAlpha = (baseSheenAlpha + holdBloom * (if (vividSurface) 0.07f else 0.10f)).coerceIn(0f, 0.28f)
+                    drawOutline(
+                        outline = outline,
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                (bandCenter - bandHalfWidth).coerceIn(0f, 1f) to Color.Transparent,
+                                bandCenter to glass.specularHighlight.copy(alpha = sheenAlpha),
+                                (bandCenter + bandHalfWidth).coerceIn(0f, 1f) to Color.Transparent,
                             ),
-                            (bandCenter + 0.28f).coerceIn(0f, 1f) to Color.Transparent,
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
                         ),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height),
-                    ),
-                )
+                    )
+                }
 
-                // 4. Crisp top-edge specular rim highlight (intensity shifts with light angle)
-                val topRimBoost = (1.15f - normY * 0.45f).coerceIn(0.68f, 1.15f)
+                // Passive liquid glass ripple with glowing inner rim for non-pressable cards
+                if (interactiveGlassSurface && glowConfig.enabled) {
+                    val p = passiveRippleProgress.value
+                    if (p > 0f && p < 1f) {
+                        val fade = (1f - p) * (1f - p * 0.35f)
+                        val alpha = (maxPassiveAlpha * fade).coerceIn(0f, 1f)
+                        val maxRadius = (size.maxDimension * 0.92f * passiveRadiusMultiplier).coerceAtLeast(1f)
+                        val waveRadius = (maxRadius * (0.14f + 0.86f * p)).coerceAtLeast(1f)
+                        val center = if (passiveRippleOrigin == Offset.Zero) {
+                            Offset(size.width / 2f, size.height / 2f)
+                        } else {
+                            passiveRippleOrigin
+                        }
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to glass.specularHighlight.copy(alpha = alpha * 0.38f),
+                                    0.32f to glass.orbSecondary.copy(alpha = alpha * 0.56f),
+                                    0.64f to glass.orbPrimary.copy(alpha = alpha * 0.42f),
+                                    0.88f to glass.orbTertiary.copy(alpha = alpha * 0.26f),
+                                    1.0f to Color.Transparent,
+                                ),
+                                center = center,
+                                radius = waveRadius,
+                            ),
+                            radius = waveRadius,
+                            center = center,
+                        )
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                colors = listOf(
+                                    glass.specularHighlight.copy(alpha = alpha * 0.72f),
+                                    glass.orbSecondary.copy(alpha = alpha * 0.62f),
+                                    glass.orbPrimary.copy(alpha = alpha * 0.54f),
+                                    glass.orbTertiary.copy(alpha = alpha * 0.58f),
+                                    glass.specularHighlight.copy(alpha = alpha * 0.72f),
+                                ),
+                                center = center,
+                            ),
+                            radius = waveRadius * 0.90f,
+                            center = center,
+                            style = Stroke(width = (1.25f * (1f - p * 0.5f)).dp.toPx()),
+                        )
+                        drawOutline(
+                            outline = outline,
+                            color = glass.specularHighlight.copy(alpha = alpha * 0.45f),
+                            style = Stroke(width = 1.dp.toPx()),
+                        )
+                    }
+                }
+
+                // Crisp 1.dp top-edge specular refraction rim shifting with light & hold (no haze over content)
+                val topRimBoost = (1.10f - normY * 0.38f + holdBloom * 0.22f).coerceIn(0.68f, 1.32f)
+                val topBaseAlpha = if (vividSurface) 0.58f else if (glass.isDark) 0.62f else 0.92f
                 drawOutline(
                     outline = outline,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            glass.specularHighlight.copy(
-                                alpha = ((if (glass.isDark) 0.54f else 0.92f) * topRimBoost).coerceIn(0f, 1f),
+                            Color.White.copy(alpha = (topBaseAlpha * topRimBoost).coerceIn(0f, 1f)),
+                            glass.lensRimCyan.copy(
+                                alpha = ((if (vividSurface) 0.20f else if (glass.isDark) 0.28f else 0.32f) + holdBloom * 0.14f)
+                                    .coerceIn(0f, 0.72f),
                             ),
-                            glass.lensRimCyan.copy(alpha = if (glass.isDark) 0.24f else 0.36f),
                             Color.Transparent,
                         ),
                         startY = 0f,
-                        endY = size.height * 0.56f,
+                        endY = size.height * 0.42f,
                     ),
-                    style = Stroke(width = 1.35.dp.toPx()),
+                    style = Stroke(width = 1.dp.toPx()),
                 )
 
-                // 5. Crisp left-edge specular rim highlight for balanced 3D bevel clarity
-                val leftRimBoost = (1.12f - normX * 0.48f).coerceIn(0.55f, 1.12f)
+                // Crisp 1.dp left-edge specular refraction rim for clean 3D bevel clarity
+                val leftRimBoost = (1.08f - normX * 0.38f + holdBloom * 0.20f).coerceIn(0.55f, 1.28f)
+                val leftBaseAlpha = if (vividSurface) 0.34f else if (glass.isDark) 0.40f else 0.68f
                 drawOutline(
                     outline = outline,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            glass.specularHighlight.copy(
-                                alpha = ((if (glass.isDark) 0.36f else 0.68f) * leftRimBoost).coerceIn(0f, 1f),
-                            ),
-                            glass.lensRimCyan.copy(alpha = if (glass.isDark) 0.14f else 0.22f),
+                            Color.White.copy(alpha = (leftBaseAlpha * leftRimBoost).coerceIn(0f, 1f)),
                             Color.Transparent,
                         ),
                         startX = 0f,
-                        endX = size.width * 0.44f,
+                        endX = size.width * 0.36f,
                     ),
-                    style = Stroke(width = 1.05.dp.toPx()),
+                    style = Stroke(width = 1.dp.toPx()),
                 )
 
-                // 6. Subtle lower-right caustic bounce rim for real 3D lens thickness
+                // Subtle lower-right caustic bounce rim for real 3D lens thickness
                 drawOutline(
                     outline = outline,
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            glass.lensCausticBottom.copy(alpha = if (glass.isDark) 0.30f else 0.48f),
+                            glass.lensCausticBottom.copy(
+                                alpha = ((if (vividSurface) 0.22f else if (glass.isDark) 0.34f else 0.42f) + holdBloom * 0.14f)
+                                    .coerceIn(0f, 0.72f),
+                            ),
                         ),
-                        start = Offset(size.width * 0.45f, size.height * 0.55f),
+                        start = Offset(size.width * 0.48f, size.height * 0.56f),
                         end = Offset(size.width, size.height),
                     ),
                     style = Stroke(width = 0.9.dp.toPx()),
@@ -402,6 +546,7 @@ fun LiquidGlassPressableSurface(
     shape: Shape = RoundedCornerShape(22.dp),
     elevation: Dp = 8.dp,
     isHighlighted: Boolean = false,
+    vividSurface: Boolean = false,
     customFillBrush: Brush? = null,
     customBorderColor: Color? = null,
     customShadowColor: Color? = null,
@@ -420,27 +565,28 @@ fun LiquidGlassPressableSurface(
     var touchOffset by remember { mutableStateOf<Offset?>(null) }
     var rippleOrigin by remember { mutableStateOf(Offset.Zero) }
     val glowProgress = remember { Animatable(0f) }
+    val holdBloom = remember { Animatable(0f) }
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.952f else 1f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
+        targetValue = if (isPressed) 0.955f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "glass_press_scale",
     )
     val pressFlare by animateFloatAsState(
-        targetValue = if (isPressed) 0.14f else 0f,
-        animationSpec = tween(durationMillis = if (isPressed) 90 else 220),
+        targetValue = if (isPressed) (if (vividSurface) 0.08f else 0.10f) else 0f,
+        animationSpec = tween(durationMillis = if (isPressed) 85 else 200),
         label = "glass_press_flare",
     )
 
     val maxAlpha = when (effectiveGlowMode) {
-        GlowIntensityMode.REALISTIC -> 0.56f
-        GlowIntensityMode.NATURAL -> 0.40f
-        GlowIntensityMode.SOFT -> 0.24f
+        GlowIntensityMode.REALISTIC -> 0.44f
+        GlowIntensityMode.NATURAL -> 0.30f
+        GlowIntensityMode.SOFT -> 0.18f
     }
     val radiusMultiplier = when (effectiveGlowMode) {
-        GlowIntensityMode.REALISTIC -> 1.42f
-        GlowIntensityMode.NATURAL -> 1.08f
-        GlowIntensityMode.SOFT -> 0.80f
+        GlowIntensityMode.REALISTIC -> 1.32f
+        GlowIntensityMode.NATURAL -> 1.04f
+        GlowIntensityMode.SOFT -> 0.78f
     }
 
     LiquidGlassSurface(
@@ -459,6 +605,12 @@ fun LiquidGlassPressableSurface(
                     touchOffset = downPos
                     rippleOrigin = downPos
 
+                    val holdJob = coroutineScope.launch {
+                        holdBloom.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        )
+                    }
                     if (effectiveGlowEnabled) {
                         coroutineScope.launch {
                             glowProgress.snapTo(0f)
@@ -487,7 +639,6 @@ fun LiquidGlassPressableSurface(
                             }
                             break
                         }
-                        // Shift specular highlight live as finger moves over glass
                         touchOffset = pointer.position
                         if ((pointer.position - downPos).getDistance() > touchSlop * 1.8f && pointer.isConsumed) {
                             cancelled = true
@@ -495,8 +646,15 @@ fun LiquidGlassPressableSurface(
                         }
                     }
 
+                    holdJob.cancel()
                     isPressed = false
                     touchOffset = null
+                    coroutineScope.launch {
+                        holdBloom.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+                        )
+                    }
 
                     if (!cancelled) {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -524,15 +682,13 @@ fun LiquidGlassPressableSurface(
                     } else {
                         rippleOrigin
                     }
-                    // Multi-color aurora touch ripple wave matching active light/dark theme
                     drawCircle(
                         brush = Brush.radialGradient(
                             colorStops = arrayOf(
-                                0.0f to glass.specularHighlight.copy(alpha = alpha * 0.55f),
-                                0.28f to glass.orbSecondary.copy(alpha = alpha * 0.82f),
-                                0.58f to glass.orbPrimary.copy(alpha = alpha * 0.56f),
-                                0.82f to glass.orbTertiary.copy(alpha = alpha * 0.42f),
-                                0.94f to glass.orbCoral.copy(alpha = alpha * 0.26f),
+                                0.0f to glass.specularHighlight.copy(alpha = alpha * 0.42f),
+                                0.30f to glass.orbSecondary.copy(alpha = alpha * 0.68f),
+                                0.60f to glass.orbPrimary.copy(alpha = alpha * 0.46f),
+                                0.84f to glass.orbTertiary.copy(alpha = alpha * 0.32f),
                                 1.0f to Color.Transparent,
                             ),
                             center = center,
@@ -541,31 +697,39 @@ fun LiquidGlassPressableSurface(
                         radius = waveRadius,
                         center = center,
                     )
-                    // Delicate expanding crest ring for liquid wave definition
                     drawCircle(
                         brush = Brush.sweepGradient(
                             colors = listOf(
-                                glass.orbSecondary.copy(alpha = alpha * 0.72f),
-                                glass.orbPrimary.copy(alpha = alpha * 0.65f),
-                                glass.orbTertiary.copy(alpha = alpha * 0.72f),
-                                glass.orbCoral.copy(alpha = alpha * 0.60f),
-                                glass.orbSecondary.copy(alpha = alpha * 0.72f),
+                                glass.specularHighlight.copy(alpha = alpha * 0.78f),
+                                glass.orbSecondary.copy(alpha = alpha * 0.64f),
+                                glass.orbPrimary.copy(alpha = alpha * 0.56f),
+                                glass.orbTertiary.copy(alpha = alpha * 0.62f),
+                                glass.orbCoral.copy(alpha = alpha * 0.52f),
+                                glass.specularHighlight.copy(alpha = alpha * 0.78f),
                             ),
                             center = center,
                         ),
                         radius = waveRadius * 0.92f,
                         center = center,
-                        style = Stroke(width = (1.6f * (1f - progress * 0.55f)).dp.toPx()),
+                        style = Stroke(width = (1.5f * (1f - progress * 0.55f)).dp.toPx()),
+                    )
+                    drawOutline(
+                        outline = outline,
+                        color = glass.specularHighlight.copy(alpha = alpha * 0.52f),
+                        style = Stroke(width = 1.dp.toPx()),
                     )
                 }
             },
         shape = shape,
         elevation = elevation,
         isHighlighted = isHighlighted,
+        vividSurface = vividSurface,
         customFillBrush = customFillBrush,
         customBorderColor = customBorderColor,
         customShadowColor = customShadowColor,
         touchLightOffset = { touchOffset },
+        holdBloomProvider = { holdBloom.value },
+        interactiveGlassSurface = false,
         content = content,
     )
 }
@@ -722,10 +886,59 @@ fun Modifier.staggeredGlassReveal(
     }
 }
 
+/**
+ * Tracks a single smoothed, normalized scroll velocity signal (-1f..1f) per LazyListState.
+ * Safe to read strictly inside graphicsLayer for zero per-frame layout recompositions.
+ */
+@Composable
+fun rememberScrollTiltVelocity(listState: LazyListState): State<Float> {
+    val tiltState = remember(listState) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(listState) {
+        var lastOffset = listState.estimatedScrollOffsetPx()
+        var lastTimeNanos = 0L
+        var smoothed = 0f
+
+        launch {
+            snapshotFlow { listState.estimatedScrollOffsetPx() }
+                .collect { currentOffset ->
+                    val now = System.nanoTime()
+                    val dt = if (lastTimeNanos == 0L) {
+                        0.016f
+                    } else {
+                        ((now - lastTimeNanos) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
+                    }
+                    val delta = currentOffset - lastOffset
+                    lastOffset = currentOffset
+                    lastTimeNanos = now
+                    val rawPxPerSec = delta / dt
+                    val target = tanh((rawPxPerSec / 2600f).toDouble()).toFloat()
+                    smoothed += (target - smoothed) * 0.42f
+                    tiltState.floatValue = smoothed
+                }
+        }
+
+        while (true) {
+            withFrameNanos {
+                val cur = tiltState.floatValue
+                if (abs(cur) > 0.002f) {
+                    val decay = if (listState.isScrollInProgress) 0.90f else 0.80f
+                    val next = cur * decay
+                    smoothed = if (abs(next) < 0.002f) 0f else next
+                    tiltState.floatValue = smoothed
+                }
+            }
+        }
+    }
+
+    return tiltState
+}
+
 @Composable
 fun Modifier.scrollDepthEffect(
     listState: LazyListState,
     itemKey: Any,
+    tiltVelocity: State<Float>? = null,
 ): Modifier {
     val depthState = remember(listState, itemKey) {
         derivedStateOf {
@@ -745,10 +958,14 @@ fun Modifier.scrollDepthEffect(
         val signedDist = depthState.value
         val dist = abs(signedDist)
         val eased = dist * dist
-        val scale = 1f - eased * 0.036f
+        val vel = (tiltVelocity?.value ?: 0f).coerceIn(-1f, 1f)
+        val scale = (1f - eased * 0.036f - abs(vel) * 0.014f).coerceIn(0.92f, 1f)
         scaleX = scale
         scaleY = scale
-        alpha = (1f - eased * 0.14f).coerceIn(0.84f, 1f)
+        alpha = (1f - eased * 0.04f).coerceIn(0.96f, 1f)
+        // Expressive 3D perspective card tilt on fast flicks, smoothly settling back to flat
+        rotationX = (vel * 10.5f - signedDist * abs(vel) * 3.4f).coerceIn(-13f, 13f)
+        cameraDistance = 12f * density
         // Subtle parallax shift toward viewport center for 3D floating card depth
         translationY = -signedDist * eased * 14f
     }

@@ -67,6 +67,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -162,6 +163,7 @@ import com.example.ui.components.LiquidGlassSegmentedCapsule
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.MonoAttachmentSheet
 import com.example.ui.components.MonoGlassRadii
+import com.example.ui.components.MonoLauncherGlassCard
 import com.example.ui.components.MonoLiquidLogo
 import com.example.ui.components.MonoMobileRepairGlassCard
 import com.example.ui.components.MonoOrbVisualizer
@@ -170,7 +172,9 @@ import com.example.ui.components.WaveformMode
 import com.example.ui.components.estimatedScrollOffsetPx
 import com.example.ui.components.iconForQuickChipKey
 import com.example.ui.components.liquidOverscrollBounce
+import com.example.ui.components.rememberScrollTiltVelocity
 import com.example.ui.components.scrollDepthEffect
+import com.example.ui.components.shouldShowMonoLauncherCard
 import com.example.ui.components.shouldShowMonoMobileRepairCard
 import com.example.ui.components.staggeredGlassReveal
 import com.example.ui.theme.LocalMonoGlassTokens
@@ -250,6 +254,8 @@ fun ChatScreen(
     var chatUnlockedForSession by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val emptyListState = rememberLazyListState()
+    val listScrollTilt = rememberScrollTiltVelocity(listState)
+    val emptyScrollTilt = rememberScrollTiltVelocity(emptyListState)
 
     LaunchedEffect(uiState.settings.chatLockEnabled) {
         if (uiState.settings.chatLockEnabled) {
@@ -422,6 +428,7 @@ fun ChatScreen(
                     onOpenProfile = onOpenProfile,
                     onToggleMute = onToggleMute,
                     onOpenSettings = onOpenSettings,
+                    modifier = Modifier.staggeredGlassReveal(index = 0, revealKey = "chat_launch_topbar"),
                 )
             },
             bottomBar = {
@@ -448,6 +455,7 @@ fun ChatScreen(
                     onCustomizeQuickChips = { showCustomizeChipsDialog = true },
                     onMicClick = handleMicClick,
                     onStopSpeaking = onStopSpeaking,
+                    modifier = Modifier.staggeredGlassReveal(index = 2, revealKey = "chat_launch_dock"),
                 )
             },
         ) { innerPadding ->
@@ -469,7 +477,9 @@ fun ChatScreen(
                         isMuted = uiState.settings.isMuted,
                         orbSize = orbSize,
                         onStopSpeaking = onStopSpeaking,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+                        modifier = Modifier
+                            .padding(top = 2.dp, bottom = 6.dp)
+                            .staggeredGlassReveal(index = 1, revealKey = "chat_launch_orb"),
                     )
 
                     AnimatedVisibility(
@@ -571,10 +581,11 @@ fun ChatScreen(
                                         onClick = { chatUnlockedForSession = true },
                                         shape = RoundedCornerShape(22.dp),
                                         elevation = 8.dp,
+                                        vividSurface = true,
                                         customFillBrush = Brush.linearGradient(
                                             colors = listOf(glass.userBubbleStart, glass.userBubbleEnd),
                                         ),
-                                        customBorderColor = Color.White.copy(alpha = 0.78f),
+                                        customBorderColor = Color.White.copy(alpha = 0.65f),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("unlock_chat_button"),
@@ -626,8 +637,8 @@ fun ChatScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .padding(top = 4.dp)
-                                        .staggeredGlassReveal(index = 0, revealKey = "empty_hero")
-                                        .scrollDepthEffect(listState = emptyListState, itemKey = "empty_hero"),
+                                        .staggeredGlassReveal(index = 2, revealKey = "empty_hero")
+                                        .scrollDepthEffect(listState = emptyListState, itemKey = "empty_hero", tiltVelocity = emptyScrollTilt),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.empty_state_title),
@@ -652,7 +663,7 @@ fun ChatScreen(
                                 FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .scrollDepthEffect(listState = emptyListState, itemKey = "starter_chips"),
+                                        .scrollDepthEffect(listState = emptyListState, itemKey = "starter_chips", tiltVelocity = emptyScrollTilt),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -671,7 +682,7 @@ fun ChatScreen(
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .staggeredGlassReveal(
-                                                    index = index + 1,
+                                                    index = index + 3,
                                                     revealKey = "starter_chip_$index",
                                                 )
                                                 .testTag("starter_chip_$index"),
@@ -720,15 +731,21 @@ fun ChatScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = uiState.messages,
-                                key = { it.id },
-                            ) { message ->
+                                key = { _, it -> it.id },
+                            ) { index, message ->
                                 val shouldAnimateEntrance = remember(message.id) {
                                     animatedBubbleIds.add(message.id)
                                 }
+                                val previousUserPrompt = if (!message.isUser && index > 0) {
+                                    uiState.messages.subList(0, index).lastOrNull { it.isUser }?.text
+                                } else {
+                                    null
+                                }
                                 ChatBubbleItem(
                                     message = message,
+                                    previousUserPrompt = previousUserPrompt,
                                     animateEntrance = shouldAnimateEntrance,
                                     onSpeak = { onSpeakMessage(message.text) },
                                     onSaveToLibrary = { onSaveReplyToLibrary(message.text) },
@@ -740,7 +757,7 @@ fun ChatScreen(
                                             placementSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
                                             fadeOutSpec = tween(durationMillis = 160),
                                         )
-                                        .scrollDepthEffect(listState = listState, itemKey = message.id),
+                                        .scrollDepthEffect(listState = listState, itemKey = message.id, tiltVelocity = listScrollTilt),
                                 )
                             }
                         }
@@ -815,11 +832,12 @@ private fun MonoFloatingTopBar(
     onOpenProfile: () -> Unit,
     onToggleMute: () -> Unit,
     onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val glass = LocalMonoGlassTokens.current
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -954,6 +972,7 @@ private fun MonoFloatingTopBar(
 @Composable
 private fun ChatBubbleItem(
     message: ChatMessage,
+    previousUserPrompt: String? = null,
     animateEntrance: Boolean,
     onSpeak: () -> Unit,
     onSaveToLibrary: () -> Unit,
@@ -1047,13 +1066,14 @@ private fun ChatBubbleItem(
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp),
                     elevation = 12.dp,
+                    vividSurface = true,
                     customFillBrush = Brush.linearGradient(
                         colors = listOf(
                             glass.userBubbleStart,
                             glass.userBubbleEnd,
                         ),
                     ),
-                    customBorderColor = glass.specularHighlight.copy(alpha = 0.80f),
+                    customBorderColor = glass.specularHighlight.copy(alpha = 0.58f),
                     customShadowColor = glass.orbPrimary,
                     modifier = Modifier
                         .widthIn(max = 314.dp)
@@ -1162,7 +1182,7 @@ private fun ChatBubbleItem(
                     val customBorder = if (message.isError) {
                         MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
                     } else {
-                        glass.specularHighlight
+                        null
                     }
 
                     Box {
@@ -1202,7 +1222,8 @@ private fun ChatBubbleItem(
                                                 colors = listOf(glass.orbPrimary, glass.orbSecondary, glass.orbCoral),
                                             ),
                                             shape = CircleShape,
-                                        ),
+                                        )
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.72f), CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -1255,7 +1276,21 @@ private fun ChatBubbleItem(
                                 MonoMobileRepairGlassCard(
                                     compact = true,
                                     testTagPrefix = "chat_repair_card_${message.id}",
-                                    modifier = Modifier.padding(end = 4.dp),
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .staggeredGlassReveal(index = 0, revealKey = "chat_repair_card_${message.id}"),
+                                )
+                            }
+
+                            if (!message.isStreaming && !message.isError && shouldShowMonoLauncherCard(message.text, previousUserPrompt)) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                MonoLauncherGlassCard(
+                                    compact = true,
+                                    showFullSubtitle = true,
+                                    testTagPrefix = "chat_launcher_card_${message.id}",
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .staggeredGlassReveal(index = 0, revealKey = "chat_launcher_card_${message.id}"),
                                 )
                             }
 
@@ -1609,6 +1644,7 @@ private fun MonoFloatingLiquidDock(
     onCustomizeQuickChips: () -> Unit,
     onMicClick: () -> Unit,
     onStopSpeaking: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val glass = LocalMonoGlassTokens.current
     val view = LocalView.current
@@ -1648,7 +1684,7 @@ private fun MonoFloatingLiquidDock(
     val hasSendableContent = text.isNotBlank() || pendingPhoto != null || pendingDocument != null
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
@@ -1657,8 +1693,10 @@ private fun MonoFloatingLiquidDock(
     ) {
         AnimatedVisibility(
             visible = pendingPhoto != null || pendingDocument != null,
-            enter = fadeIn() + scaleIn(initialScale = 0.92f),
-            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            enter = fadeIn(spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
+            exit = fadeOut(spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                scaleOut(targetScale = 0.92f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
         ) {
             Row(
                 modifier = Modifier
@@ -1751,13 +1789,16 @@ private fun MonoFloatingLiquidDock(
         // Real-time animated audio waveform & liquid glass pulse banner
         AnimatedVisibility(
             visible = isListening || isSpeaking,
-            enter = fadeIn() + scaleIn(initialScale = 0.94f),
-            exit = fadeOut() + scaleOut(targetScale = 0.94f),
+            enter = fadeIn(spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
+            exit = fadeOut(spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                scaleOut(targetScale = 0.94f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
         ) {
             LiquidGlassSurface(
                 shape = RoundedCornerShape(24.dp),
                 elevation = 12.dp,
                 isHighlighted = true,
+                customBorderColor = actionPrimary.copy(alpha = 0.68f),
                 customShadowColor = actionPrimary,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1811,8 +1852,10 @@ private fun MonoFloatingLiquidDock(
         // Expandable quick voice language selector above the Chat/Task row
         AnimatedVisibility(
             visible = showLanguagePicker,
-            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.94f),
-            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f),
+            enter = fadeIn(spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
+            exit = fadeOut(spring(dampingRatio = 0.72f, stiffness = 360f)) +
+                scaleOut(targetScale = 0.94f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)),
         ) {
             val hindiLabel = stringResource(R.string.lang_short_hindi)
             val hinglishLabel = stringResource(R.string.lang_short_hinglish)
@@ -1878,13 +1921,13 @@ private fun MonoFloatingLiquidDock(
         // Horizontally scrolling quick suggestion chips directly above the chat input bar
         AnimatedVisibility(
             visible = !isListening && !isSpeaking,
-            enter = fadeIn(animationSpec = tween(220)) + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+            enter = fadeIn(animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)) + scaleIn(
+                initialScale = 0.95f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
             ),
-            exit = fadeOut(animationSpec = tween(160)) + scaleOut(
-                targetScale = 0.96f,
-                animationSpec = tween(160),
+            exit = fadeOut(animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)) + scaleOut(
+                targetScale = 0.95f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
             ),
         ) {
             QuickSuggestionChipsRow(
@@ -1977,7 +2020,7 @@ private fun MonoFloatingLiquidDock(
                     customBorderColor = if (isListening) {
                         glass.orbSecondary.copy(alpha = 0.85f)
                     } else {
-                        glass.specularHighlight.copy(alpha = if (glass.isDark) 0.34f else 0.72f)
+                        glass.glassBorder
                     },
                     modifier = Modifier.testTag("mic_button"),
                 ) {
@@ -2040,6 +2083,7 @@ private fun MonoFloatingLiquidDock(
                         },
                         shape = CircleShape,
                         elevation = 10.dp,
+                        vividSurface = true,
                         customFillBrush = Brush.linearGradient(
                             colors = listOf(
                                 glass.orbPrimary,
@@ -2048,7 +2092,7 @@ private fun MonoFloatingLiquidDock(
                                 glass.orbCoral,
                             ),
                         ),
-                        customBorderColor = Color.White.copy(alpha = 0.78f),
+                        customBorderColor = Color.White.copy(alpha = 0.65f),
                         customShadowColor = actionPrimary,
                         modifier = Modifier
                             .size(48.dp)
@@ -2127,8 +2171,8 @@ private fun QuickSuggestionChipsRow(
                 shape = CircleShape,
                 elevation = 8.dp,
                 customShadowColor = chipAccent,
-                customBorderColor = glass.specularHighlight.copy(
-                    alpha = if (glass.isDark) 0.42f else 0.85f,
+                customBorderColor = chipAccent.copy(
+                    alpha = if (glass.isDark) 0.56f else 0.42f,
                 ),
                 modifier = Modifier
                     .height(48.dp)
@@ -2160,7 +2204,7 @@ private fun QuickSuggestionChipsRow(
                     Text(
                         text = chip.label,
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,

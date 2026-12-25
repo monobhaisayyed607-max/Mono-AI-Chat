@@ -201,53 +201,39 @@ fun <T> LiquidGlassSegmentedCapsule(
                     .drawBehind {
                         val cr = (cornerRadius - 4.dp).coerceAtLeast(14.dp).toPx()
                         val light = lightState.value
-                        val normX = ((light.x + 1f) * 0.5f).coerceIn(0.10f, 0.90f)
-                        val normY = ((light.y + 1f) * 0.5f).coerceIn(0.10f, 0.90f)
+                        val normX = ((light.x + 1f) * 0.5f).coerceIn(0.08f, 0.92f)
+                        val normY = ((light.y + 1f) * 0.5f).coerceIn(0.08f, 0.92f)
 
-                        // Upper curved glass sheen inside droplet
+                        // Subtle thin upper edge rim gleam shifting gently with device tilt
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.56f),
-                                    Color.White.copy(alpha = 0.14f),
+                                    Color.White.copy(alpha = (0.14f + (1f - normY) * 0.06f).coerceIn(0.10f, 0.22f)),
                                     Color.Transparent,
                                 ),
                                 startY = 0f,
-                                endY = size.height * 0.54f,
+                                endY = size.height * 0.24f,
                             ),
-                            topLeft = Offset(2.dp.toPx(), 1.5.dp.toPx()),
+                            topLeft = Offset(2.dp.toPx(), 1.dp.toPx()),
                             size = Size(
                                 width = (size.width - 4.dp.toPx()).coerceAtLeast(0f),
-                                height = (size.height * 0.54f).coerceAtLeast(0f),
+                                height = (size.height * 0.24f).coerceAtLeast(0f),
                             ),
                             cornerRadius = CornerRadius(cr, cr),
                         )
-                        // Tilt-reactive internal crystal refraction glow
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.42f),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(size.width * normX, size.height * (normY * 0.65f)),
-                                radius = size.maxDimension * 0.68f,
-                            ),
-                            radius = size.maxDimension * 0.68f,
-                            center = Offset(size.width * normX, size.height * (normY * 0.65f)),
-                        )
-                        // Crisp 1.4dp glossy top+left rim highlight
+                        // Crisp 1.1dp tilt-reactive glossy top+left rim highlight
                         drawRoundRect(
                             brush = Brush.linearGradient(
                                 colors = listOf(
-                                    glass.capsuleLensRim,
-                                    glass.lensRimCyan.copy(alpha = 0.55f),
-                                    Color.White.copy(alpha = 0.25f),
+                                    glass.capsuleLensRim.copy(alpha = 0.88f),
+                                    glass.lensRimCyan.copy(alpha = 0.48f),
+                                    Color.White.copy(alpha = 0.22f),
                                 ),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height),
+                                start = Offset(size.width * (normX * 0.28f), size.height * (normY * 0.22f)),
+                                end = Offset(size.width * (0.72f + normX * 0.28f), size.height),
                             ),
                             cornerRadius = CornerRadius(cr, cr),
-                            style = Stroke(width = 1.4.dp.toPx()),
+                            style = Stroke(width = 1.1.dp.toPx()),
                         )
                     },
             )
@@ -265,7 +251,7 @@ fun <T> LiquidGlassSegmentedCapsule(
                             isSelected -> 1.04f
                             else -> 0.98f
                         },
-                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 480f),
+                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
                         label = "segment_content_scale",
                     )
 
@@ -332,6 +318,12 @@ fun <T> LiquidGlassSegmentedCapsule(
                                         ),
                                         radius = r,
                                         center = c,
+                                    )
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = alpha * 0.72f),
+                                        radius = r * 0.90f,
+                                        center = c,
+                                        style = Stroke(width = (1.25f * (1f - p * 0.45f)).dp.toPx()),
                                     )
                                 }
                             }
@@ -571,7 +563,7 @@ fun LiquidGlassToggleSwitch(
                 }
                 .border(
                     width = 1.1.dp,
-                    color = if (checked) glass.capsuleLensRim else glass.glassBorder,
+                    color = if (checked) glass.capsuleLensRim else glass.glassBorder.copy(alpha = 0.95f),
                     shape = RoundedCornerShape(16.dp),
                 )
                 .padding(horizontal = 3.dp),
